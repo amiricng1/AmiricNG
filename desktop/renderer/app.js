@@ -1,0 +1,405 @@
+'use strict';
+const $ = (s) => document.querySelector(s);
+// thin white line under the header while a subscription updates / a test runs (like v2rayNG)
+const BAR = new Set(['update-sub', 'update-subs', 'add-sub', 'import', 'ping', 'real-delay']);
+let barN = 0;
+const A = async (c, ...a) => {
+  if (!BAR.has(c)) return window.api.call(c, ...a);
+  barN++; $('#pbar').hidden = false;
+  try { return await window.api.call(c, ...a); } finally { if (--barN <= 0) { barN = 0; $('#pbar').hidden = true; } }
+};
+
+// ---------- icons (Material paths, inline SVG so every icon has the same size) ----------
+const P = {
+  menu: 'M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z', add: 'M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z',
+  more: 'M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z',
+  search: 'M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z',
+  fav: 'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z',
+  favb: 'M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z',
+  place: 'M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z',
+  list: 'M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z',
+  up: 'M12 8l-6 6 1.41 1.41L12 10.83l4.59 4.58L18 14z', down: 'M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z',
+  info: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z',
+  refresh: 'M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z',
+  edit: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z',
+  del: 'M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z',
+  back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
+  star: 'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
+  build: 'M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z',
+  lock: 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z',
+  share: 'M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z',
+  stop: 'M6 6h12v12H6z',
+  gear: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z',
+};
+const svg = (k) => `<svg class="ic" viewBox="0 0 24 24"><path d="${P[k]}"/></svg>`;
+const ibtn = (k, cls = '', title = '') => { const b = document.createElement('button'); b.className = 'ib ' + cls; b.title = title; b.innerHTML = svg(k); return b; };
+const el = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  Object.entries(props).forEach(([k, v]) => { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'html') e.innerHTML = v; else e.setAttribute(k, v); });
+  kids.flat().forEach((c) => { if (c != null) e.append(c.nodeType ? c : document.createTextNode(c)); });
+  return e;
+};
+
+// ---------- state ----------
+let db = { servers: [], subs: [], selected: null, settings: {}, state: 'off', engine: '', mode: '' };
+let pings = {}, delays = {}, exit = { ip: '', cc: '' }, live = -1, speed = { down: 0, up: 0 }, since = 0, note = '';
+let view = 'all', group = '__all', search = false, collapsed = false, q = '', sortDelay = false, dirty = false, busy = false, page = null;
+const logs = [];
+
+const isFa = () => db.settings.language === 'fa' || (db.settings.language !== 'en' && (navigator.language || '').startsWith('fa'));
+const L = (fa, en) => (isFa() ? fa : en);
+const sel = () => db.servers.find((n) => n.id === db.selected);
+
+const flagOf = (cc) => (cc && cc.length === 2 ? String.fromCodePoint(...[...cc.toUpperCase()].map((c) => 0x1F1E6 + c.charCodeAt(0) - 65)) : '');
+const flagCode = (emoji) => (emoji ? [...emoji].map((c) => String.fromCharCode(c.codePointAt(0) - 0x1F1E6 + 97)).join('') : '');
+const flagImg = (cc, cls = '') => el('img', { src: `flags/${cc}.webp`, alt: '', class: cls, draggable: 'false' });
+const leadingFlag = (name) => (name.match(/[\u{1F1E6}-\u{1F1FF}]{2}/u) || [''])[0];
+const stripFlags = (name) => name.replace(/[\u{1F1E6}-\u{1F1FF}\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F\u20E3\u200D]/gu, '').trim();
+const fmtBytes = (b) => { if (b < 0) return '—'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return (i ? b.toFixed(1) : Math.round(b)) + ' ' + u[i]; };
+const fmtSpeed = (b) => fmtBytes(b) + '/s';
+const fmtDate = (s) => (s > 0 ? new Date(s * 1000).toISOString().slice(0, 10) : '∞');
+
+let toastT;
+function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : ''); clearTimeout(toastT); toastT = setTimeout(() => (t.className = ''), err ? 5000 : 2600); }
+async function task(fn) {
+  if (busy) return; busy = true;
+  try { const r = await fn(); if (typeof r === 'string') toast(r); } catch (e) { toast(e.message, true); }
+  busy = false;
+}
+async function refreshDb() { const d = await A('db'); db = d; }
+
+// ---------- dialogs / menu ----------
+function ask(title, fields, ok) {
+  return new Promise((res) => {
+    $('#dt').textContent = title; const f = $('#df'); f.innerHTML = '';
+    const inputs = fields.map((x) => { const i = el('input', { type: 'text', value: x.value || '' }); f.append(el('div', { class: 'field' }, el('label', {}, x.label), i)); return i; });
+    $('#d-no').hidden = false; $('#d-ok').textContent = ok || L('تأیید', 'OK'); $('#d-no').textContent = L('انصراف', 'Cancel');
+    $('#dlg').hidden = false; (inputs[0] || $('#d-ok')).focus();
+    const done = (v) => { $('#dlg').hidden = true; $('#d-ok').onclick = $('#d-no').onclick = null; res(v); };
+    $('#d-ok').onclick = () => done(inputs.map((i) => i.value.trim())); $('#d-no').onclick = () => done(null);
+  });
+}
+const confirmBox = async (msg) => (await ask(msg, [], L('بله', 'Yes'))) !== null;
+function message(title, text) {
+  $('#dt').textContent = title; const f = $('#df'); f.innerHTML = ''; f.append(el('pre', {}, text));
+  $('#d-no').textContent = ''; $('#d-no').hidden = true; $('#d-ok').textContent = L('بستن', 'Close'); $('#dlg').hidden = false;
+  $('#d-ok').onclick = () => { $('#dlg').hidden = true; $('#d-no').hidden = false; };
+}
+function showMenu(x, y, items) {
+  const m = $('#menu'); m.innerHTML = '';
+  items.forEach((it) => m.append(el('div', { onclick: () => { m.hidden = true; it.f(); } }, it.t)));
+  m.hidden = false; const r = m.getBoundingClientRect();
+  m.style.left = Math.max(6, Math.min(x, innerWidth - r.width - 6)) + 'px'; m.style.top = Math.max(6, Math.min(y, innerHeight - r.height - 6)) + 'px';
+}
+document.addEventListener('click', (e) => { if (!e.target.closest('#menu') && !e.target.closest('[data-menu]')) $('#menu').hidden = true; });
+
+// ---------- header ----------
+function renderHeader() {
+  const s = db.state, node = sel();
+  $('#hd').className = s === 'on' ? 'on' : s === 'connecting' ? 'busy' : '';
+  $('#pill').textContent = s === 'on' ? 'ON' : s === 'connecting' ? '···' : 'OFF';
+  $('#proto').textContent = node ? `${node.proto.toUpperCase()} ${node.port}` : '—';
+  $('#loc').textContent = node ? stripFlags(node.name) || node.host : L('یک سرور انتخاب کن', 'Select a location');
+  // clean flag in the middle of the header (exit country when connected, otherwise the selected server's flag)
+  const cc = s === 'on' && exit.cc ? exit.cc.toLowerCase() : node ? flagCode(leadingFlag(node.name)) : '';
+  const fb = $('#flagbox'); const cur = fb.firstChild && fb.firstChild.getAttribute('src');
+  const want = cc ? `flags/${cc}.webp` : '../assets/logo.png';
+  if (cur !== want) { fb.innerHTML = ''; fb.append(cc ? flagImg(cc) : el('img', { src: '../assets/logo.png', class: 'logo-ph', alt: '' })); }
+  $('#extra').hidden = collapsed;
+  const c = $('#cores'); c.innerHTML = '';
+  [['xray', 'Xray'], ['singbox', 'sing-box']].forEach(([id, label]) => c.append(el('button', {
+    class: db.settings.engine === id ? 'on' : '',
+    onclick: () => task(async () => { if (db.settings.engine === id) return; const sv = await A('save-settings', { engine: id }); db.settings.engine = id; if (sv && sv.mode) db.settings.mode = sv.mode; renderHeader(); if (db.state !== 'off') await A('connect'); }),
+  }, label)));
+  if (s === 'on' && db.engine && db.engine !== db.settings.engine) c.append(el('span', { class: 'dim', style: 'color:var(--amber);align-self:center' }, '→ ' + (db.engine === 'xray' ? 'Xray' : 'sing-box')));
+  $('#ip').textContent = s === 'on' ? exit.ip || '…' : '—';
+  renderStats();
+  $('#ir').checked = db.settings.route === 'bypass_ir'; $('#irlabel').textContent = L('عبور ایران', 'IRAN BYPASS');
+  const sh = $('#share'); sh.className = 'share-btn' + (db.settings.allowLan ? ' on' : ''); $('#sharelbl').textContent = L('اشتراک VPN', 'Share VPN');
+  $('#shareic').innerHTML = svg('share');
+  const qi = $('#qicons'); qi.innerHTML = '';
+  [['place', 'all'], [view === 'fav' ? 'fav' : 'favb', 'fav'], ['list', 'log'], ['search', 'search'], [collapsed ? 'down' : 'up', 'collapse']].forEach(([k, id]) => {
+    const on = (id === 'all' && view === 'all') || (id === 'fav' && view === 'fav') || (id === 'search' && search);
+    qi.append(Object.assign(ibtn(k, 'h' + (on ? ' on' : '')), { onclick: () => {
+      if (id === 'all') view = 'all'; else if (id === 'fav') view = view === 'fav' ? 'all' : 'fav'; else if (id === 'log') return openPage('logs');
+      else if (id === 'search') { search = !search; if (!search) q = ''; $('#searchbar').hidden = !search; if (search) $('#q').focus(); } else collapsed = !collapsed;
+      renderHeader(); renderList();
+    } }));
+  });
+}
+function renderStats() {
+  const s = db.state; const t = s === 'on' ? Math.max(0, Math.floor((Date.now() - since) / 1000)) : 0;
+  const tm = t >= 3600 ? `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}` : `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+  $('#stats').textContent = s === 'on' ? `${db.engine === 'singbox' ? `↓ ${fmtSpeed(speed.down)}  ↑ ${fmtSpeed(speed.up)}  ` : ''}${tm}` : s === 'connecting' ? note || L('در حال اتصال...', 'Connecting...') : '';
+  const lv = $('#live'); lv.textContent = s === 'on' ? (live >= 0 ? live + ' ms' : 'ping —') : ''; lv.style.color = live >= 0 && live <= 300 ? 'var(--green)' : 'var(--amber)';
+  lv.style.cursor = 'pointer'; lv.title = L('تست دوباره', 'Test again'); lv.onclick = () => refreshLive();
+}
+setInterval(() => { if (db.state === 'on') renderStats(); }, 1000);
+
+// ---------- locations ----------
+function sortedFiltered() {
+  let l = db.servers.filter((n) => (group === '__all' || n.sub === group) && (view !== 'fav' || n.fav) && (!q || n.name.toLowerCase().includes(q) || n.host.toLowerCase().includes(q)));
+  if (sortDelay) { const sc = (n) => { const d = delays[n.id] ?? pings[n.id]; return d == null || d < 0 ? 1e9 : d; }; l = [...l].sort((a, b) => sc(a) - sc(b)); }
+  return l;
+}
+function signal(d) {
+  const bars = d == null || d < 0 ? 0 : d < 150 ? 4 : d < 300 ? 3 : d < 600 ? 2 : 1;
+  const s = el('span', { class: 'sig' }); for (let i = 0; i < 4; i++) s.append(el('i', { class: i < bars ? 'on' : '', style: `height:${35 + 22 * i}%` })); return s;
+}
+function renderList() {
+  const list = sortedFiltered();
+  $('#lhtitle').textContent = view === 'fav' ? L('موردعلاقه‌ها', 'FAVOURITES') : L('همه‌ی سرورها', 'ALL LOCATIONS');
+  $('#lhcount').textContent = list.length;
+  const counts = {}; db.servers.forEach((n) => { counts[n.sub] = (counts[n.sub] || 0) + 1; });
+  const groups = [['__all', L('همه', 'All'), db.servers.length], ...db.subs.map((s) => [s.id, s.title || s.name, counts[s.id] || 0])]; if (counts['']) groups.push(['', L('دستی', 'Manual'), counts['']]);
+  if (!groups.some((g) => g[0] === group)) group = '__all';
+  const chips = $('#chips'); chips.innerHTML = '';
+  if (groups.length > 2 || (groups.length === 2 && db.subs.length)) groups.forEach(([id, name, n]) => chips.append(el('div', { class: 'chip' + (id === group ? ' on' : ''), onclick: () => { group = id; renderList(); } }, name, el('b', {}, n))));
+  const sc = $('#subcard'); sc.innerHTML = '';
+  const sub = db.subs.find((s) => s.id === group);
+  if (sub) {
+    const exp = sub.expire > 0 && sub.expire * 1000 < Date.now();
+    const card = el('div', { class: 'sc' }, el('div', { class: 't' }, el('b', {}, sub.title || sub.name),
+      Object.assign(ibtn('info'), { onclick: () => subInfo(sub) }), Object.assign(ibtn('refresh'), { onclick: () => task(async () => { const n = await A('update-sub', sub.id); await refreshDb(); render(); return L(`${n} سرور بروز شد`, `${n} servers updated`); }), style: 'color:var(--accent)' })),
+      el('div', { class: 'u' }, el('span', {}, sub.total >= 0 ? `${fmtBytes(sub.used)} / ${fmtBytes(sub.total)}` : L('حجم نامشخص', 'Traffic unknown')), el('span', { style: exp ? 'color:var(--red)' : '' }, fmtDate(sub.expire))));
+    if (sub.total > 0 && sub.used >= 0) card.append(el('div', { class: 'bar' }, el('i', { style: `width:${Math.min(100, sub.used / sub.total * 100)}%` })));
+    sc.append(card);
+  }
+  const box = $('#list'); box.innerHTML = '';
+  if (!list.length) { box.append(el('p', { class: 'dim', style: 'text-align:center;padding:40px 24px' }, L('هنوز سروری نداری. لینک کانفیگ یا سابسکریپشن رو کپی کن و با دکمه‌ی + وارد کن.', 'No locations yet. Copy a config link or subscription and import it with the + button.'))); return; }
+  list.forEach((n) => {
+    const d = delays[n.id] ?? pings[n.id];
+    const col = d == null || d === -3 ? 'dim' : d < 0 || d > 800 ? 'bad' : d > 300 ? 'mid' : 'good';
+    const secs = n.security && n.security !== 'none' ? ` / ${n.security}` : '';
+    const more = Object.assign(ibtn('more', 'h'), { onclick: (e) => { e.stopPropagation(); nodeMenu(n, e.clientX, e.clientY); } }); more.dataset.menu = '1';
+    box.append(el('div', { class: 'row' + (n.id === db.selected ? ' sel' : ''), onclick: async () => { db.selected = n.id; await A('select', n.id); renderHeader(); renderList(); if (db.state !== 'off') task(() => A('connect')); } },
+      el('div', { class: 'flag' }, flagCode(leadingFlag(n.name)) ? flagImg(flagCode(leadingFlag(n.name))) : el('span', { html: svg('place') })),
+      el('div', { class: 'nm' }, el('b', {}, stripFlags(n.name) || n.host), el('small', {}, `${n.proto.toUpperCase()} / ${n.net}${secs} · ${n.host}:${n.port}`)),
+      n.fav ? el('span', { html: svg('fav'), style: 'color:var(--accent);width:14px;height:14px;display:flex' }) : null,
+      d != null ? el('span', { class: 'dly ' + col }, d === -3 ? 'UDP' : d < 0 ? 'timeout' : d + ' ms') : null, signal(d), more));
+  });
+}
+function subInfo(s) {
+  const left = s.total >= 0 && s.used >= 0 ? fmtBytes(Math.max(0, s.total - s.used)) : '—';
+  const days = s.expire > 0 ? Math.floor((s.expire * 1000 - Date.now()) / 864e5) : '∞';
+  message(s.title || s.name, `${L('مصرف', 'Used')}: ${fmtBytes(s.used)}\n${L('حجم کل', 'Total')}: ${fmtBytes(s.total)}\n${L('باقی‌مانده', 'Remaining')}: ${left}\n${L('انقضا', 'Expire')}: ${fmtDate(s.expire)} (${days} ${L('روز', 'days')})\n${L('آخرین بروزرسانی', 'Last update')}: ${s.updated ? new Date(s.updated).toLocaleString() : '—'}\n\n${s.url}`);
+}
+function nodeMenu(n, x, y) {
+  showMenu(x, y, [
+    { t: L('ویرایش', 'Edit'), f: async () => { const d = await A('node', n.id); const v = await ask(L('ویرایش سرور', 'Edit server'), [{ label: L('نام', 'Name'), value: d.name }, { label: 'Address', value: d.host }, { label: 'Port', value: String(d.port) }, { label: 'UUID / password', value: d.secret }, { label: 'SNI', value: d.sni }, { label: 'Path', value: d.path }, { label: 'Host header', value: d.hostHeader }]); if (v) { await A('edit-node', n.id, { name: v[0], host: v[1], port: v[2], secret: v[3], sni: v[4], path: v[5], hostHeader: v[6] }); await refreshDb(); render(); } } },
+    { t: n.fav ? L('حذف از موردعلاقه', 'Remove favourite') : L('افزودن به موردعلاقه', 'Add to favourites'), f: async () => { await A('fav', n.id); await refreshDb(); render(); } },
+    { t: L('کپی لینک', 'Copy link'), f: async () => { await A('copy', await A('link', n.id)); toast(L('کپی شد', 'Copied')); } },
+    { t: L('تست تأخیر واقعی', 'Real delay test'), f: () => { delete delays[n.id]; renderList(); A('real-delay', [n.id], true).catch((x) => toast(x.message, true)); } },
+    { t: L('حذف', 'Delete'), f: async () => { if (!(await confirmBox(L('این سرور حذف بشه؟', 'Delete this server?')))) return; await A('remove', n.id); await refreshDb(); render(); } },
+  ]);
+}
+
+// ---------- header buttons ----------
+$('#b-menu').innerHTML = svg('menu'); $('#b-add').innerHTML = svg('add'); $('#b-more').innerHTML = svg('more'); $('#b-ir-info').innerHTML = svg('info'); $('#b-back').innerHTML = svg('back');
+$('#b-add').dataset.menu = $('#b-more').dataset.menu = '1';
+document.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', () => A('win', b.dataset.w)));
+$('#power').addEventListener('click', () => task(() => (db.state === 'off' ? A('connect') : A('disconnect'))));
+$('#ir').addEventListener('change', (e) => task(async () => { const route = e.target.checked ? 'bypass_ir' : 'global'; await A('save-settings', { route }); db.settings.route = route; if (db.state !== 'off') await A('connect'); }));
+$('#b-ir-info').addEventListener('click', () => message(L('عبور ایران', 'Iran bypass'), L('وقتی روشنه، دامنه‌های .ir (و با Xray + فایل‌های Geo، ترافیک ایران) مستقیم و بدون سرور می‌رن.', 'When on, .ir domains (and Iran traffic with Xray + geo files) go direct, not through the server.')));
+$('#q').addEventListener('input', (e) => { q = e.target.value.toLowerCase(); renderList(); });
+$('#b-add').addEventListener('click', (e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(r.left - 150, r.bottom, [
+  { t: L('وارد کردن از کلیپ‌بورد', 'Import from clipboard'), f: () => task(async () => { const n = await A('import', await A('clip')); await refreshDb(); render(); return L(`${n} سرور اضافه شد`, `${n} servers added`); }) },
+  { t: L('افزودن سابسکریپشن', 'Add subscription'), f: addSub },
+]); });
+$('#b-more').addEventListener('click', (e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(r.left - 150, r.bottom, [
+  { t: L('تست پینگ TCP همه', 'TCP ping all'), f: () => runPing(sortedFiltered()) },
+  { t: L('تست تأخیر واقعی همه', 'Real delay test all'), f: () => runDelay(sortedFiltered()) },
+  { t: L('توقف تست‌ها', 'Stop tests'), f: () => A('stop-tests') },
+  { t: (sortDelay ? '✓ ' : '') + L('مرتب‌سازی بر اساس تأخیر', 'Sort by delay'), f: () => { sortDelay = !sortDelay; renderList(); } },
+  { t: L('حذف همه', 'Delete all'), f: async () => { if (await confirmBox(L('همه‌ی سرورها حذف بشن؟', 'Delete all servers?'))) { await A('remove-all'); await refreshDb(); render(); } } },
+]); });
+// A new test replaces the running one; old numbers are cleared so they can't hide the new ones.
+function runPing(list) { list.forEach((n) => { delete pings[n.id]; delete delays[n.id]; }); renderList(); return A('ping', list.map((n) => n.id)).catch((x) => toast(x.message, true)); }
+function runDelay(list) { list.forEach((n) => { delete pings[n.id]; delete delays[n.id]; }); renderList(); return A('real-delay', list.map((n) => n.id)).catch((x) => toast(x.message, true)); }
+async function addSub() { const v = await ask(L('افزودن سابسکریپشن', 'Add subscription'), [{ label: L('نام', 'Name') }, { label: 'URL' }]); if (v) task(async () => { const n = await A('add-sub', v[0], v[1]); await refreshDb(); render(); return L(`${n} سرور اضافه شد`, `${n} servers added`); }); }
+
+// ---------- share VPN over the local network ----------
+async function shareDialog() {
+  const info = await A('share-info');
+  $('#dt').textContent = L('اشتراک VPN', 'Share VPN');
+  const f = $('#df'); f.innerHTML = '';
+  const sw = el('input', { type: 'checkbox' }); sw.checked = !!db.settings.allowLan;
+  f.append(el('div', { class: 'field sw-row', style: 'padding:6px 0' }, el('div', {}, L('اشتراک با دستگاه‌های همین شبکه (وای‌فای / هات‌اسپات)', 'Share with devices on this network (Wi-Fi / hotspot)')), el('label', { class: 'sw' }, sw, el('i'))));
+  const box = el('div', { class: 'shbox', style: 'padding:4px 0 0' }); f.append(box);
+  const fill = () => {
+    box.innerHTML = '';
+    if (!sw.checked) { box.append(el('small', {}, L('روشنش کن تا آدرس پروکسی برای گوشی و بقیه‌ی کامپیوترها ساخته بشه.', 'Turn it on to get a proxy address for your phone and other computers.'))); return; }
+    if (!info.ips.length) { box.append(el('small', {}, L('به هیچ شبکه‌ای وصل نیستی.', 'No network connection found.'))); return; }
+    info.ips.forEach((ip) => (info.engine === 'xray' ? [['SOCKS5', `${ip}:${info.port}`], ['HTTP', `${ip}:${info.httpPort}`]] : [['SOCKS5 / HTTP', `${ip}:${info.port}`]])
+      .forEach(([k, a]) => box.append(el('div', { class: 'shr', onclick: () => A('copy', a).then(() => toast(L('کپی شد', 'Copied'))) }, el('span', {}, k), el('b', {}, a)))));
+    box.append(el('small', {}, L('توی دستگاه دیگه پروکسی دستی رو با یکی از این آدرس‌ها تنظیم کن (روی آدرس بزن تا کپی بشه). اتصال VPN باید روشن باشه و اگه ویندوز پرسید، Allow بزن. هر کسی توی این شبکه می‌تونه از پروکسی استفاده کنه.', 'On the other device set a manual proxy to one of these addresses (click to copy). The VPN must be connected; click Allow if Windows asks. Anyone on this network can use the proxy.')));
+    box.append(el('small', {}, L('اشتراک روی هات‌اسپات ویندوز: «نوع اتصال» رو روی TUN بذار، بعد توی Control Panel › Network Connections آداپتر «AmiricNG» رو باز کن ← Properties ← Sharing ← اشتراک رو روشن کن و آداپتر هات‌اسپات رو انتخاب کن.', 'Windows hotspot sharing: set Connection type to TUN, then open the "AmiricNG" adapter in Control Panel > Network Connections > Properties > Sharing, allow sharing and pick your hotspot adapter.')));
+    box.append(el('small', { style: info.tunUp ? 'color:var(--green)' : 'color:var(--amber)' }, info.tunUp
+      ? L('آداپتر AmiricNG فعاله و توی Network Connections هست.', 'The AmiricNG adapter is active and listed in Network Connections.')
+      : L('آداپتر AmiricNG الان ساخته نشده: هسته رو sing-box بذار (حالت TUN) و وصل شو.', 'The AmiricNG adapter does not exist right now: set the core to sing-box (TUN) and connect.')));
+    box.append(el('button', { class: 'btn ghost', onclick: () => A('open-adapters') }, L('باز کردن Network Connections', 'Open Network Connections')));
+    if (info.mode !== 'tun') box.append(el('small', { style: 'color:var(--amber)' }, L('الان روی «پروکسی سیستم» هستی، پس آداپتر AmiricNG ساخته نمی‌شه.', 'You are on System proxy right now, so no AmiricNG adapter is created.')));
+    if (db.state === 'off') box.append(el('small', { style: 'color:var(--amber)' }, L('اتصال الان خاموشه؛ اول وصل شو.', 'The VPN is off right now - connect first.')));
+  };
+  sw.addEventListener('change', async () => {
+    await A('save-settings', { allowLan: sw.checked }); db.settings.allowLan = sw.checked; renderHeader(); fill();
+    if (db.state !== 'off') { try { await A('connect'); } catch (e) { toast(e.message, true); } }
+  });
+  fill();
+  $('#d-no').textContent = ''; $('#d-no').hidden = true; $('#d-ok').textContent = L('بستن', 'Close'); $('#dlg').hidden = false;
+  $('#d-ok').onclick = () => { $('#dlg').hidden = true; $('#d-no').hidden = false; };
+}
+$('#share').addEventListener('click', shareDialog);
+
+// ---------- drawer ----------
+function drawer(open) { $('#drawer').classList.toggle('open', open); $('#scrim').hidden = !open; }
+$('#b-menu').addEventListener('click', () => drawer(true)); $('#scrim').addEventListener('click', () => drawer(false));
+function renderDrawer() {
+  const m = $('#dmenu'); m.innerHTML = '';
+  const it = (k, t, f) => m.append(el('div', { class: 'di', onclick: () => { drawer(false); f(); } }, el('span', { html: svg(k) }), t));
+  it('share', L('اشتراک VPN', 'Share VPN'), shareDialog); it('star', L('اشتراک‌ها', 'Subscriptions'), () => openPage('subs')); it('gear', L('تنظیمات', 'Settings'), () => openPage('settings')); m.append(el('hr'));
+  it('list', L('لاگ', 'Logs'), () => openPage('logs')); it('refresh', L('بروزرسانی هسته‌ها', 'Update cores'), () => task(async () => { toast(L('در حال دانلود...', 'Downloading...')); await A('update-cores'); return L('هسته‌ها بروز شدن', 'Cores updated'); }));
+  it('build', L('پشتیبان‌گیری', 'Backup'), () => task(async () => { if (await A('backup')) return L('ذخیره شد', 'Saved'); })); it('lock', L('بازیابی', 'Restore'), () => task(async () => { if (await A('restore')) { await refreshDb(); render(); return L('بازیابی شد', 'Restored'); } }));
+  it('info', L('درباره', 'About'), () => openPage('about'));
+}
+
+// ---------- pages ----------
+const SCHEMA = () => [
+  { sec: L('عمومی', 'General'), items: [
+    { k: 'language', t: 'select', label: L('زبان', 'Language'), o: [['auto', L('خودکار', 'Auto')], ['fa', 'فارسی'], ['en', 'English']] },
+    { k: 'engine', t: 'select', label: L('هسته', 'Core'), o: [['xray', 'Xray-core'], ['singbox', 'sing-box']] },
+    { k: 'mode', t: 'select', label: L('نوع اتصال', 'Connection type'), o: [['proxy', L('پروکسی سیستم', 'System proxy')], ['tun', 'TUN (' + L('کل سیستم، با sing-box', 'whole system, sing-box') + ')']] },
+    { k: 'route', t: 'select', label: L('مسیریابی', 'Routing'), o: [['global', L('همه از سرور', 'Global')], ['bypass_ir', L('ایران مستقیم', 'Bypass Iran')], ['blacklist', L('لیست سیاه', 'Blacklist')]] },
+    { k: 'bypassLan', t: 'bool', label: L('عبور شبکه محلی', 'Bypass LAN') }, { k: 'autoReconnect', t: 'bool', label: L('اتصال مجدد خودکار', 'Auto reconnect') },
+    { k: 'autoPing', t: 'bool', label: L('تست تأخیر واقعی خودکار هنگام ورود', 'Auto real-delay test on app start') }, { k: 'allowLan', t: 'bool', label: L('اشتراک VPN با شبکه (Share)', 'Share VPN on the local network') },
+    { k: 'blockWebrtc', t: 'bool', label: L('جلوگیری از نشت WebRTC و IPv6', 'Block WebRTC / IPv6 leaks') },
+  ] },
+  { sec: 'DNS', items: [
+    { k: 'remoteDns', t: 'text', label: 'Remote DNS' }, { k: 'directDns', t: 'text', label: 'Direct DNS' }, { k: 'dnsHosts', t: 'text', label: 'DNS hosts (domain:address,…)' },
+  ] },
+  { sec: L('قوانین سفارشی', 'Custom rules'), items: [
+    { k: 'customDirect', t: 'area', label: L('مستقیم (دامنه/IP)', 'Direct (domain/IP)') }, { k: 'customProxy', t: 'area', label: L('از طریق سرور', 'Via server') }, { k: 'customBlock', t: 'area', label: L('مسدود', 'Block') },
+  ] },
+  { sec: L('پیشرفته', 'Advanced'), items: [
+    { k: 'port', t: 'num', label: L('پورت پروکسی محلی', 'Local proxy port') }, { k: 'sniffing', t: 'bool', label: 'Sniffing' },
+    { k: 'mux', t: 'bool', label: 'Mux (Xray)' }, { k: 'fragment', t: 'bool', label: 'Fragment (TLS)' },
+    { k: 'resolveOutbound', t: 'bool', label: L('تبدیل آدرس سرور به IP', 'Resolve server address') },
+    { k: 'logLevel', t: 'select', label: 'Log level', o: ['debug', 'info', 'warning', 'error', 'none'].map((x) => [x, x]) },
+    { k: 'delayUrl', t: 'text', label: 'Real delay test URL' }, { k: 'infoUrl', t: 'text', label: 'Connection info URL' },
+  ] },
+];
+async function setSetting(k, v) {
+  db.settings[k] = v; dirty = true;
+  const sv = await A('save-settings', { [k]: v });
+  if (k === 'engine' && sv) db.settings.mode = sv.mode;                       // sing-box => TUN, Xray => system proxy
+  if (k === 'language' || k === 'engine') { render(); openPage('settings'); }
+}
+function buildSettings(body) {
+  SCHEMA().forEach((sc) => {
+    body.append(el('div', { class: 'sec' }, sc.sec));
+    sc.items.forEach((it) => {
+      const v = db.settings[it.k];
+      if (it.t === 'bool') { const inp = el('input', { type: 'checkbox' }); inp.checked = !!v; inp.addEventListener('change', () => setSetting(it.k, inp.checked)); body.append(el('div', { class: 'field sw-row' }, el('div', {}, it.label), el('label', { class: 'sw' }, inp, el('i')))); return; }
+      let ctl;
+      if (it.t === 'select') { ctl = el('select', {}, it.o.map(([val, label]) => el('option', { value: val }, label))); ctl.value = v; ctl.addEventListener('change', () => setSetting(it.k, ctl.value)); }
+      else if (it.t === 'area') { ctl = el('textarea', {}); ctl.value = v || ''; ctl.addEventListener('change', () => setSetting(it.k, ctl.value)); }
+      else { ctl = el('input', { type: 'text' }); ctl.value = v ?? ''; ctl.style.direction = 'ltr'; ctl.addEventListener('change', () => setSetting(it.k, it.t === 'num' ? Math.min(65534, Math.max(1024, parseInt(ctl.value, 10) || 10808)) : ctl.value.trim())); }
+      body.append(el('div', { class: 'field' }, el('label', {}, it.label), ctl));
+    });
+  });
+}
+function buildSubs(body) {
+  body.append(el('div', { class: 'bar-btns' }, el('button', { class: 'btn', onclick: addSub }, L('افزودن', 'Add')), el('button', { class: 'btn ghost', onclick: () => task(async () => { const n = await A('update-subs'); await refreshDb(); render(); openPage('subs'); return L(`${n} سرور بروز شد`, `${n} servers updated`); }) }, L('بروزرسانی همه', 'Update all'))));
+  if (!db.subs.length) body.append(el('p', { class: 'dim', style: 'padding:14px 18px' }, L('اشتراکی ثبت نشده.', 'No subscriptions.')));
+  db.subs.forEach((s) => {
+    const sw = el('input', { type: 'checkbox' }); sw.checked = s.enabled !== false; sw.addEventListener('change', async () => { await A('toggle-sub', s.id); await refreshDb(); });
+    body.append(el('div', { class: 'card' }, el('div', { class: 'grow' }, el('b', {}, s.title || s.name), el('small', {}, s.url), el('small', {}, `${db.servers.filter((n) => n.sub === s.id).length} ${L('سرور', 'servers')}` + (s.total >= 0 ? ` · ${fmtBytes(s.used)} / ${fmtBytes(s.total)} · ${fmtDate(s.expire)}` : ''))),
+      el('label', { class: 'sw' }, sw, el('i')),
+      Object.assign(ibtn('refresh'), { onclick: () => task(async () => { const n = await A('update-sub', s.id); await refreshDb(); render(); openPage('subs'); return L(`${n} سرور بروز شد`, `${n} servers updated`); }) }),
+      Object.assign(ibtn('edit'), { onclick: async () => { const v = await ask(L('نام اشتراک', 'Subscription name'), [{ label: L('نام', 'Name'), value: s.title || s.name }]); if (v) { await A('rename-sub', s.id, v[0]); await refreshDb(); render(); openPage('subs'); } } }),
+      Object.assign(ibtn('del'), { onclick: async () => { if (await confirmBox(L('این اشتراک و سرورهاش حذف بشه؟', 'Delete this subscription and its servers?'))) { await A('remove-sub', s.id); await refreshDb(); render(); openPage('subs'); } } })));
+  });
+}
+async function buildAbout(body) {
+  body.append(el('div', { style: 'text-align:center;padding:24px' }, el('img', { src: '../assets/logo.png', style: 'width:96px' }), el('h2', { style: 'margin-top:8px' }, 'AmiricNG')));
+  const info = el('pre', { style: 'height:auto;min-height:60px' }, '...'); body.append(info);
+  body.append(el('div', { class: 'bar-btns' }, el('button', { class: 'btn', onclick: () => task(async () => { toast(L('در حال دانلود...', 'Downloading...')); await A('update-cores'); return L('هسته‌ها بروز شدن', 'Cores updated'); }) }, L('بروزرسانی هسته‌ها', 'Update cores')),
+    el('button', { class: 'btn', onclick: checkUpdateNow }, L('بررسی آپدیت برنامه', 'Check for app update')),
+    el('button', { class: 'btn ghost', onclick: () => A('open', 'https://github.com/amiricng1/AmiricNG') }, 'GitHub')));
+  const v = await A('versions'); info.textContent = `App: v${v.app}\nXray: ${v.xray || '—'}\nsing-box: ${v.singbox || '—'}\n\nAmiricNG — GPL-3.0\nXray-core (MPL-2.0), sing-box (GPL-3.0+)\nTwemoji flags — CC-BY 4.0`;
+}
+function openPage(kind) {
+  page = kind; $('#page').hidden = false; document.documentElement.dir = isFa() ? 'rtl' : 'ltr';
+  $('#ptitle').textContent = { settings: L('تنظیمات', 'Settings'), subs: L('اشتراک‌ها', 'Subscriptions'), logs: L('لاگ', 'Logs'), about: L('درباره', 'About') }[kind];
+  const body = $('#pbody'); body.innerHTML = '';
+  if (kind === 'settings') buildSettings(body);
+  else if (kind === 'subs') buildSubs(body);
+  else if (kind === 'logs') {
+    body.append(el('div', { class: 'bar-btns' }, el('button', { class: 'btn ghost', onclick: () => A('copy', logs.join('\n')).then(() => toast(L('کپی شد', 'Copied'))) }, L('کپی', 'Copy')), el('button', { class: 'btn ghost', onclick: () => { logs.length = 0; $('#logpre').textContent = ''; } }, L('پاک‌کردن', 'Clear'))));
+    const pre = el('pre', { id: 'logpre' }, logs.join('\n')); body.append(pre); pre.scrollTop = pre.scrollHeight;
+  } else buildAbout(body);
+}
+$('#b-back').addEventListener('click', async () => {
+  $('#page').hidden = true; document.documentElement.dir = 'ltr'; const was = page; page = null;
+  if (was === 'settings' && dirty) { dirty = false; await refreshDb(); render(); if (db.state !== 'off') task(() => A('connect')); }
+  else { await refreshDb(); render(); }
+});
+
+// ---------- live data ----------
+async function refreshExit() { for (let i = 0; i < 3 && db.state === 'on'; i++) { try { const r = await A('exit-info'); if (r && r.ip) { exit = r; renderHeader(); return; } } catch (e) { /* retry */ } await new Promise((r) => setTimeout(r, 2000)); } }
+async function refreshLive() { if (db.state !== 'on') return; try { live = await A('live-delay'); } catch (e) { live = -1; } renderStats(); }
+
+window.api.on('state', async (d) => {
+  const was = db.state; db.state = d.state; db.engine = d.engine || ''; db.mode = d.mode || ''; note = d.note || '';
+  if (d.state === 'on' && was !== 'on') { since = Date.now(); renderHeader(); refreshExit(); refreshLive(); }
+  if (d.state !== 'on') { exit = { ip: '', cc: '' }; live = -1; speed = { down: 0, up: 0 }; }
+  renderHeader(); if (d.error) toast(d.error, true);
+});
+window.api.on('traffic', (d) => { speed = { down: d.down || 0, up: d.up || 0 }; renderStats(); });
+let rq = 0;
+const scheduleList = () => { if (!rq) rq = requestAnimationFrame(() => { rq = 0; renderList(); }); };   // many results per second -> one redraw per frame
+window.api.on('ping-result', ({ id, ms }) => { pings[id] = ms; scheduleList(); });
+window.api.on('delay-result', ({ id, ms }) => { delays[id] = ms; scheduleList(); });
+window.api.on('log', (l) => { logs.push(l); if (logs.length > 900) logs.splice(0, 150); const p = $('#logpre'); if (p && page === 'logs') { const stick = p.scrollTop + p.clientHeight >= p.scrollHeight - 30; p.textContent += l + '\n'; if (stick) p.scrollTop = p.scrollHeight; } });
+
+function render() { renderHeader(); renderList(); renderDrawer(); }
+// update notice: checked at start and every 10 minutes until one is shown (GitHub may only be reachable once the VPN is up)
+let updShown = false;
+let updPct = null;
+window.api.on('update-progress', (p) => { if (updPct) updPct(p); });
+function showUpdate(u) {
+  $('#dt').textContent = L('نسخه‌ی جدید ' + u.version, 'New version ' + u.version);
+  const f = $('#df'); f.innerHTML = '';
+  const msg = el('pre', {}, L(`نسخه‌ی شما ${u.current} است و نسخه‌ی ${u.version} منتشر شده. دانلود و نصب بشه؟`, `You have ${u.current}; ${u.version} is available. Download and install it?`));
+  f.append(msg);
+  $('#d-ok').textContent = L('دانلود', 'Download'); $('#d-no').textContent = L('لغو', 'Cancel'); $('#d-no').hidden = false; $('#dlg').hidden = false;
+  let busy = false;
+  const done = () => { $('#dlg').hidden = true; $('#d-ok').onclick = $('#d-no').onclick = null; $('#d-ok').disabled = false; updPct = null; };
+  updPct = (p) => { msg.textContent = L(`در حال دانلود... ${p}٪`, `Downloading... ${p}%`); };
+  $('#d-ok').onclick = async () => {
+    busy = true; $('#d-ok').disabled = true; updPct(0);
+    try {
+      const r = await A('install-update', u);
+      if (r !== 'cancelled') toast(r === 'installing' ? L('نصب‌کننده باز می‌شه و برنامه بسته می‌شه.', 'The installer is opening and the app will close.') : r === 'saved' ? L('فایل جدید توی Downloads ذخیره شد.', 'The new file was saved to Downloads.') : '');
+    } catch (e) { toast(L('دانلود نشد؛ صفحه‌ی دانلود باز شد.', 'Download failed; opening the download page.'), true); A('open', u.url); }
+    done();
+  };
+  $('#d-no').onclick = () => { if (busy) A('cancel-update'); else done(); };
+}
+// About page > Check for update: says clearly if you are up to date or why the check failed
+async function checkUpdateNow() {
+  try {
+    const u = await A('check-update');
+    if (u.newer) { updShown = true; showUpdate(u); }
+    else toast(L(`نسخه‌ی شما به‌روزه (${u.current}).`, `You are up to date (${u.current}).`));
+  } catch (e) { toast(L('بررسی ممکن نشد: ', 'Could not check: ') + e.message + L(' (ریپازیتوری باید public باشه)', ' (the repo must be public)'), true); }
+}
+async function checkUpdate() {
+  if (updShown) return;
+  try { const u = await A('check-update'); if (u && u.newer) { updShown = true; showUpdate(u); } } catch (e) { /* offline, or the repo is private */ }
+}
+(async () => {
+  await refreshDb(); render();
+  if (db.settings.autoPing !== false && db.servers.length) runDelay(db.servers);
+  setTimeout(checkUpdate, 3000); setInterval(checkUpdate, 10 * 60 * 1000);
+})();

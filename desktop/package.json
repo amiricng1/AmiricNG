@@ -1,0 +1,70 @@
+{
+  "name": "amiricng",
+  "version": "1.2.1",
+  "description": "AmiricNG for Windows",
+  "author": "Amiric",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "fetch-core": "node scripts/fetch-core.js",
+    "build": "node scripts/fetch-core.js && electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.amiric.vpn",
+    "productName": "AmiricNG",
+    "icon": "assets/icon.png",
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**/*",
+      "renderer/**/*",
+      "assets/logo.png",
+      "assets/icon.png",
+      "!**/*.map"
+    ],
+    "extraResources": [
+      {
+        "from": "core",
+        "to": "core"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "requireAdministrator",
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "AmiricNG-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "AmiricNG-Portable-${version}.exe"
+    },
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US",
+      "fa"
+    ]
+  },
+  "license": "GPL-3.0"
+}

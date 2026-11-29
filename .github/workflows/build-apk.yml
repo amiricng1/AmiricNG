@@ -1,0 +1,97 @@
+name: Build Android (APK + AAB)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+
+      - name: Android SDK 36
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build tun2socks (hev-socks5-tunnel) for all ABIs
+        run: |
+          mkdir -p "$RUNNER_TEMP/hev" && cd "$RUNNER_TEMP/hev"
+          git clone --recursive --depth 1 --shallow-submodules https://github.com/heiher/hev-socks5-tunnel jni
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs"
+          echo "--- hev sources (diagnostic) ---"
+          JNI_C="$(find jni -name 'hev-jni.c' | head -1)"
+          echo "stock JNI file: ${JNI_C:-NOT FOUND}"
+          [ -n "$JNI_C" ] && sed -n 1,140p "$JNI_C"
+          grep -rn "hev_socks5_tunnel_main\|hev_socks5_tunnel_quit\|hev_socks5_tunnel_stats" jni/src --include=*.h | head
+          echo "--- replacing the stock JNI file with scripts/tproxy_jni.c ---"
+          if [ -n "$JNI_C" ]; then cp "$GITHUB_WORKSPACE/scripts/tproxy_jni.c" "$JNI_C"; else echo "WARNING: hev-jni.c not found, JNI not replaced"; fi
+          "$ANDROID_NDK_LATEST_HOME/ndk-build" \
+            NDK_LIBS_OUT="$GITHUB_WORKSPACE/app/src/main/jniLibs" \
+            APP_ABI="armeabi-v7a arm64-v8a x86_64" APP_PLATFORM=android-21 \
+            "APP_CFLAGS=-O3 -DPKGNAME=hev/htproxy -DCLSNAME=TProxyService" \
+            "APP_LDFLAGS=-Wl,--build-id=none -Wl,-z,max-page-size=16384"
+          ls -la "$GITHUB_WORKSPACE"/app/src/main/jniLibs/*
+          echo "--- JNI symbols / class names inside libhev-socks5-tunnel.so (diagnostic) ---"
+          for f in "$GITHUB_WORKSPACE"/app/src/main/jniLibs/*/libhev-socks5-tunnel.so; do
+            echo "$f"; strings -a "$f" | grep -E "hev/htproxy|TProxy|JNI_OnLoad" | sort -u | head -20
+          done
+
+      - name: Download sing-box and Xray cores
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: bash scripts/fetch-cores.sh
+
+      - name: Prepare release signing (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks"
+              echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$KEY_ALIAS"
+              echo "KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Signing with your release key"
+          else
+            echo "::error::KEYSTORE_BASE64 secret is missing. Without it every build gets a different random debug key, and Android refuses to install an update over the previous version. Run 'Create signing key (run once)' and add the 4 secrets (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD)."
+            exit 1
+          fi
+
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.11.1" }
+
+      - name: Release APKs (one per CPU + universal)
+        run: gradle assembleRelease -Psplit=true --no-daemon
+
+      - name: Release AAB for Google Play (arm64 + armv7, 16 KB-safe)
+        run: gradle bundleRelease -Pabis=arm64-v8a,armeabi-v7a --no-daemon
+
+      - name: Show the signing certificate (the SHA-256 must be identical on every build)
+        run: |
+          APK="$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK" | grep -i "SHA-256" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AmiricNG-release
+          path: |
+            app/build/outputs/apk/release/*.apk
+            app/build/outputs/bundle/release/*.aab
+
+      # Release "v<VERSION>" is what installed apps look at to show "update available". Bump VERSION to publish a new one.
+      - name: Publish to the GitHub release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          V="$(tr -d '[:space:]' < VERSION)"; TAG="v$V"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "AmiricNG $V" --generate-notes --target "$GITHUB_SHA" || true
+          gh release upload "$TAG" app/build/outputs/apk/release/*.apk --clobber

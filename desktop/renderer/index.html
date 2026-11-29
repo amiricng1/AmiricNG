@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'">
+<title>AmiricNG</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="tb"><span class="grab"></span><button data-w="min" title="Minimize">&#8212;</button><button data-w="close" title="Close">&#10005;</button></div>
+
+<div id="app">
+  <header id="hd">
+    <div class="inner">
+      <div class="top">
+        <button class="ib" id="b-menu"></button>
+        <img src="../assets/logo.png" class="logo" alt="">
+        <b class="wm">AmiricNG</b>
+      </div>
+      <div id="extra">
+        <div class="r cr"><div id="cores"></div><span id="live"></span><span class="sp"></span><span id="ip">—</span></div>
+      </div>
+      <div class="hero">
+        <div class="hl">
+          <div class="cap" id="irlabel">IRAN BYPASS</div>
+          <div class="r"><label class="sw"><input type="checkbox" id="ir"><i></i></label><button class="ib sm" id="b-ir-info"></button></div>
+          <button id="share" class="share-btn"><span id="shareic"></span><span id="sharelbl">Share VPN</span></button>
+        </div>
+        <div class="hc"><div id="flagbox"></div></div>
+        <div class="hrt"><button id="power"><svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></div>
+      </div>
+      <div class="hname">
+        <div class="st"><span id="pill">OFF</span><span id="proto"></span></div>
+        <div id="loc"></div>
+        <div id="stats"></div>
+      </div>
+      <div id="qicons"></div>
+    </div>
+  </header>
+  <div id="pbar" hidden><i></i></div>
+
+  <div id="searchbar" hidden><input id="q" type="text"></div>
+  <div class="lh"><span class="cap" id="lhtitle">ALL LOCATIONS</span><i class="vr"></i><span class="cap" id="lhcount">0</span><span class="sp"></span><button class="ib" id="b-add"></button><button class="ib" id="b-more"></button></div>
+  <div id="chips"></div>
+  <div id="subcard"></div>
+  <div id="list"></div>
+</div>
+
+<aside id="drawer"><div class="dh"><img src="../assets/logo.png" alt=""><b>AmiricNG</b></div><div id="dmenu"></div></aside>
+<div id="scrim" hidden></div>
+
+<section id="page" hidden>
+  <div class="ph"><button class="ib" id="b-back"></button><b id="ptitle"></b></div>
+  <div id="pbody"></div>
+</section>
+
+<div id="menu" hidden></div>
+<div id="dlg" hidden><div class="box"><h3 id="dt"></h3><div id="df"></div><div class="acts"><button id="d-no" class="btn ghost"></button><button id="d-ok" class="btn"></button></div></div></div>
+<div id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

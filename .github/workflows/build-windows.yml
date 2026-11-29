@@ -1,0 +1,45 @@
+name: Build Windows (installer + portable)
+on:
+  workflow_dispatch:
+  workflow_run:                       # order: Android builds and releases first, then Windows
+    workflows: ["Build Android (APK + AAB)"]
+    types: [completed]
+    branches: [main]
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Version from the VERSION file
+        shell: bash
+        working-directory: .
+        run: |
+          V="$(tr -d '[:space:]' < VERSION)"
+          case "$V" in *.*.*) ;; *) V="$V.0";; esac
+          cd desktop && npm version "$V" --no-git-tag-version --allow-same-version
+      - run: npm install
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AmiricNG-Windows
+          path: |
+            desktop/dist/AmiricNG-Setup-*.exe
+            desktop/dist/AmiricNG-Portable-*.exe
+      - name: Publish to the GitHub release
+        shell: bash
+        working-directory: .
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          V="$(tr -d '[:space:]' < VERSION)"; TAG="v$V"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "AmiricNG $V" --generate-notes --target "$GITHUB_SHA" || true
+          gh release upload "$TAG" desktop/dist/AmiricNG-Setup-*.exe desktop/dist/AmiricNG-Portable-*.exe --clobber
