@@ -359,7 +359,7 @@ fun flagCode(emoji: String): String {
 }
 
 @Composable
-fun FlagImage(cc: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Fit) {
+fun FlagImage(cc: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Fit, alignment: Alignment = Alignment.Center) {
     val ctx = LocalContext.current
     val key = cc.lowercase()
     val bmp = remember(key) {
@@ -367,7 +367,7 @@ fun FlagImage(cc: String, modifier: Modifier = Modifier, contentScale: ContentSc
             ctx.assets.open("flags/$key.webp").use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
         }.getOrNull()?.also { flagCache[key] = it }
     }
-    if (bmp != null) Image(bitmap = bmp, contentDescription = null, modifier = modifier, contentScale = contentScale)
+    if (bmp != null) Image(bitmap = bmp, contentDescription = null, modifier = modifier, contentScale = contentScale, alignment = alignment)
 }
 
 /** Regular octagon with a vertex on top - the shape of the logo. */

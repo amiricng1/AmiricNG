@@ -43,7 +43,7 @@ const el = (tag, props = {}, ...kids) => {
 // ---------- state ----------
 let db = { servers: [], subs: [], selected: null, settings: {}, state: 'off', engine: '', mode: '' };
 let pings = {}, delays = {}, exit = { ip: '', cc: '' }, live = -1, speed = { down: 0, up: 0 }, since = 0, note = '';
-let view = 'all', group = '__all', search = false, collapsed = false, q = '', sortDelay = false, dirty = false, busy = false, page = null;
+let view = 'all', openAll = false, openSubs = new Set(), search = false, q = '', sortDelay = false, dirty = false, busy = false, page = null;
 const logs = [];
 
 const isFa = () => db.settings.language === 'fa' || (db.settings.language !== 'en' && (navigator.language || '').startsWith('fa'));
@@ -97,94 +97,105 @@ document.addEventListener('click', (e) => { if (!e.target.closest('#menu') && !e
 function renderHeader() {
   const s = db.state, node = sel();
   $('#hd').className = s === 'on' ? 'on' : s === 'connecting' ? 'busy' : '';
-  $('#pill').textContent = s === 'on' ? 'ON' : s === 'connecting' ? '···' : 'OFF';
-  $('#loc').textContent = node ? node.host : L('یک سرور انتخاب کن', 'Select a location');
-  // the flag is the background of the whole header (exit country when connected, otherwise the selected server's flag)
+  $('#pill').textContent = s === 'on' ? 'ON' : s === 'connecting' ? '•••' : 'OFF';
+  $('#protoT').textContent = node ? `${node.proto.toUpperCase()}  ${node.port}` : ''; $('#proto').hidden = !node;
+  // big name: first word bold, the rest light
+  const nm = node ? stripFlags(node.name) || node.host : L('یک سرور انتخاب کن', 'Select a location'); const loc = $('#loc'); loc.innerHTML = ''; const i = nm.indexOf(' ');
+  if (i > 0) loc.append(el('b', {}, nm.slice(0, i)), nm.slice(i)); else loc.append(el('b', {}, nm));
+  $('#host').textContent = node ? node.host : '';
+  // the flag is only shown while connecting / connected (exit country when connected, otherwise the selected server's flag)
   const cc = s === 'on' && exit.cc ? exit.cc.toLowerCase() : node ? flagCode(leadingFlag(node.name)) : '';
-  const bg = $('#hbg'); const want = cc ? `url("flags/${cc}.webp")` : '';
+  const show = s !== 'off' && !!cc; const bg = $('#hbg'); const want = show ? `url("flags/${cc}.webp")` : '';
   if (bg.dataset.v !== want) { bg.dataset.v = want; bg.style.backgroundImage = want; }
-  bg.hidden = !cc;
-  $('#extra').hidden = collapsed;
+  bg.hidden = !show; $('#top').classList.toggle('flag', show);
   const c = $('#cores'); c.innerHTML = '';
   [['xray', 'Xray'], ['singbox', 'sing-box']].forEach(([id, label]) => c.append(el('button', {
     class: db.settings.engine === id ? 'on' : '',
     onclick: () => task(async () => { if (db.settings.engine === id) return; const sv = await A('save-settings', { engine: id }); db.settings.engine = id; if (sv && sv.mode) db.settings.mode = sv.mode; renderHeader(); if (db.state !== 'off') await A('connect'); }),
   }, label)));
   if (s === 'on' && db.engine && db.engine !== db.settings.engine) c.append(el('span', { class: 'dim', style: 'color:var(--amber);align-self:center' }, '→ ' + (db.engine === 'xray' ? 'Xray' : 'sing-box')));
-  $('#ip').textContent = s === 'on' ? exit.ip || '…' : '—';
   renderStats();
   $('#ir').checked = db.settings.route === 'bypass_ir'; $('#irlabel').textContent = L('عبور ایران', 'IRAN BYPASS');
   const sh = $('#share'); sh.className = 'share-btn' + (db.settings.allowLan ? ' on' : ''); $('#sharelbl').textContent = L('اشتراک VPN', 'Share VPN');
   $('#shareic').innerHTML = svg('share');
-  const qi = $('#qicons'); qi.innerHTML = '';
-  [['place', 'all'], [view === 'fav' ? 'fav' : 'favb', 'fav'], ['list', 'log'], ['search', 'search'], [collapsed ? 'down' : 'up', 'collapse']].forEach(([k, id]) => {
-    const on = (id === 'all' && view === 'all') || (id === 'fav' && view === 'fav') || (id === 'search' && search);
-    qi.append(Object.assign(ibtn(k, 'h' + (on ? ' on' : '')), { onclick: () => {
-      if (id === 'all') view = 'all'; else if (id === 'fav') view = view === 'fav' ? 'all' : 'fav'; else if (id === 'log') return openPage('logs');
-      else if (id === 'search') { search = !search; if (!search) q = ''; $('#searchbar').hidden = !search; if (search) $('#q').focus(); } else collapsed = !collapsed;
-      renderHeader(); renderList();
-    } }));
-  });
+  $('#t-all').classList.toggle('on', view === 'all' && !search); $('#t-fav').classList.toggle('on', view === 'fav'); $('#t-search').classList.toggle('on', search);
+  $('#t-fav').innerHTML = svg(view === 'fav' ? 'fav' : 'favb');
 }
 function renderStats() {
   const s = db.state; const t = s === 'on' ? Math.max(0, Math.floor((Date.now() - since) / 1000)) : 0;
   const tm = t >= 3600 ? `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}` : `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
-  $('#stats').textContent = s === 'on' ? `${db.engine === 'singbox' ? `↓ ${fmtSpeed(speed.down)}  ↑ ${fmtSpeed(speed.up)}  ` : ''}${tm}` : s === 'connecting' ? note || L('در حال اتصال...', 'Connecting...') : '';
-  // ping right under the server address: live while connected, otherwise the last test result of the selected server
+  $('#stats').textContent = s === 'on' ? `${db.engine === 'singbox' ? `↓ ${fmtSpeed(speed.down)}  ↑ ${fmtSpeed(speed.up)}  ` : ''}${tm}${exit.ip ? '  ·  ' + exit.ip : ''}` : s === 'connecting' ? note || L('در حال اتصال...', 'Connecting...') : '';
+  // ping of the selected server: live while connected, otherwise its last test result
   const node = sel(); const pg = $('#ping'); let ms = null;
   if (s === 'on') ms = live >= 0 ? live : null; else if (node) { const d = delays[node.id] ?? pings[node.id]; ms = d === undefined ? null : d; }
-  let txt = '', col = 'var(--dim)';
-  if (s === 'on' && ms == null) { txt = 'ping —'; col = 'var(--amber)'; }
-  else if (ms != null) { txt = ms === -3 ? 'UDP' : ms < 0 ? 'timeout' : ms + ' ms'; col = ms === -3 ? 'var(--dim)' : ms < 0 || ms > 800 ? 'var(--red)' : ms > 300 ? 'var(--amber)' : 'var(--green)'; }
-  pg.textContent = txt; pg.style.color = col; pg.style.cursor = s === 'on' ? 'pointer' : 'default';
-  pg.title = s === 'on' ? L('تست دوباره', 'Test again') : ''; pg.onclick = () => { if (db.state === 'on') refreshLive(); };
+  let txt = '— ms', col = '#ffffffcc';
+  if (s === 'on' && ms == null) col = 'var(--amber)';
+  else if (ms != null) { txt = ms === -3 ? 'UDP' : ms < 0 ? 'timeout' : ms + ' ms'; col = ms === -3 ? '#ffffffcc' : ms < 0 || ms > 800 ? 'var(--red)' : ms > 300 ? 'var(--amber)' : 'var(--green)'; }
+  pg.textContent = txt; pg.style.color = col; $('#sigbox').replaceChildren(signal(ms));
 }
 setInterval(() => { if (db.state === 'on') renderStats(); }, 1000);
 
 // ---------- locations ----------
-function sortedFiltered() {
-  let l = db.servers.filter((n) => (group === '__all' || n.sub === group) && (view !== 'fav' || n.fav) && (!q || n.name.toLowerCase().includes(q) || n.host.toLowerCase().includes(q)));
-  if (sortDelay) { const sc = (n) => { const d = delays[n.id] ?? pings[n.id]; return d == null || d < 0 ? 1e9 : d; }; l = [...l].sort((a, b) => sc(a) - sc(b)); }
-  return l;
-}
+const orderBy = (l) => { if (!sortDelay) return l; const sc = (n) => { const d = delays[n.id] ?? pings[n.id]; return d == null || d < 0 ? 1e9 : d; }; return [...l].sort((a, b) => sc(a) - sc(b)); };
+function nodesOf(id) { const known = new Set(db.subs.map((x) => x.id)); return db.servers.filter((n) => (id === '' ? !known.has(n.sub) : n.sub === id)); }
+// what the list-level buttons act on: the favourites / search results, otherwise every server
+function sortedFiltered() { return orderBy(db.servers.filter((n) => (view !== 'fav' || n.fav) && (!q || n.name.toLowerCase().includes(q) || n.host.toLowerCase().includes(q)))); }
 function signal(d) {
   const bars = d == null || d < 0 ? 0 : d < 150 ? 4 : d < 300 ? 3 : d < 600 ? 2 : 1;
   const s = el('span', { class: 'sig' }); for (let i = 0; i < 4; i++) s.append(el('i', { class: i < bars ? 'on' : '', style: `height:${35 + 22 * i}%` })); return s;
 }
+const flagBox = (cc, icon) => el('div', { class: 'fl' }, cc ? flagImg(cc) : el('span', { html: svg(icon) }));
+function bestEl(label, fn, indent) { return el('div', { class: 'best' + (indent ? ' in' : '') + (db.state === 'connecting' ? ' dis' : ''), onclick: fn }, flagBox('', 'bolt'), el('div', { class: 't' }, label), el('i', { class: 'chev' })); }
+function groupEl(title, count, open, cc, icon, indent, fn) {
+  return el('div', { class: 'grp' + (indent ? ' in' : ''), onclick: fn }, flagBox(cc, icon), el('div', { class: 't' }, title), el('span', { class: 'n' }, count),
+    el('span', { class: 'pm' }, open ? el('i', { class: 'minus' }) : el('span', { html: svg('add') })));
+}
+function subCard(sub) {
+  const exp = sub.expire > 0 && sub.expire * 1000 < Date.now();
+  const card = el('div', { class: 'sc' }, el('div', { class: 't' }, el('b', {}, sub.title || sub.name),
+    Object.assign(ibtn('info'), { onclick: () => subInfo(sub) }), Object.assign(ibtn('refresh'), { onclick: () => task(async () => { const n = await A('update-sub', sub.id); await refreshDb(); render(); return L(`${n} سرور بروز شد`, `${n} servers updated`); }), style: 'color:var(--accent)' })),
+    el('div', { class: 'u' }, el('span', {}, sub.total >= 0 ? `${fmtBytes(sub.used)} / ${fmtBytes(sub.total)}` : L('حجم نامشخص', 'Traffic unknown')), el('span', { style: exp ? 'color:var(--red)' : '' }, fmtDate(sub.expire))));
+  if (sub.total > 0 && sub.used >= 0) card.append(el('div', { class: 'bar' }, el('i', { style: `width:${Math.min(100, sub.used / sub.total * 100)}%` })));
+  return card;
+}
+function rowEl(n) {
+  const d = delays[n.id] ?? pings[n.id];
+  const col = d == null || d === -3 ? 'dim' : d < 0 || d > 800 ? 'bad' : d > 300 ? 'mid' : 'good';
+  const secs = n.security && n.security !== 'none' ? ` / ${n.security}` : '';
+  const more = Object.assign(ibtn('more', 'h'), { onclick: (e) => { e.stopPropagation(); nodeMenu(n, e.clientX, e.clientY); } }); more.dataset.menu = '1';
+  const heart = Object.assign(ibtn(n.fav ? 'fav' : 'favb', 'heart' + (n.fav ? ' on' : '')), { onclick: async (e) => { e.stopPropagation(); await A('fav', n.id); await refreshDb(); render(); } });
+  return el('div', { class: 'lr' + (n.id === db.selected ? ' sel' : ''), onclick: async () => { db.selected = n.id; await A('select', n.id); renderHeader(); renderList(); if (db.state !== 'off') task(() => A('connect')); } },
+    flagBox(flagCode(leadingFlag(n.name)), 'place'),
+    el('div', { class: 'nm' }, el('b', {}, stripFlags(n.name) || n.host), el('small', {}, `${n.proto.toUpperCase()} / ${n.net}${secs} · ${n.host}:${n.port}`)),
+    d != null ? el('div', { class: 'pg' }, signal(d), el('span', { class: 'dly ' + col }, d === -3 ? 'UDP' : d < 0 ? 'timeout' : d + ' ms')) : null, heart, more);
+}
 function renderList() {
-  const list = sortedFiltered();
-  $('#lhtitle').textContent = view === 'fav' ? L('موردعلاقه‌ها', 'FAVOURITES') : L('همه‌ی سرورها', 'ALL LOCATIONS');
-  $('#lhcount').textContent = list.length;
-  const counts = {}; db.servers.forEach((n) => { counts[n.sub] = (counts[n.sub] || 0) + 1; });
-  const groups = [['__all', L('همه', 'All'), db.servers.length], ...db.subs.map((s) => [s.id, s.title || s.name, counts[s.id] || 0])]; if (counts['']) groups.push(['', L('دستی', 'Manual'), counts['']]);
-  if (!groups.some((g) => g[0] === group)) group = '__all';
-  const chips = $('#chips'); const keepX = chips.scrollLeft; chips.innerHTML = '';
-  if (groups.length > 2 || (groups.length === 2 && db.subs.length)) groups.forEach(([id, name, n]) => chips.append(el('div', { class: 'chip' + (id === group ? ' on' : ''), onclick: () => { group = id; renderList(); } }, name, el('b', {}, n))));
-  chips.scrollLeft = keepX;
-  const sc = $('#subcard'); sc.innerHTML = '';
-  const sub = db.subs.find((s) => s.id === group);
-  if (sub) {
-    const exp = sub.expire > 0 && sub.expire * 1000 < Date.now();
-    const card = el('div', { class: 'sc' }, el('div', { class: 't' }, el('b', {}, sub.title || sub.name),
-      Object.assign(ibtn('bolt', 'best', L('اتصال به بهترین سرور', 'Connect to the best server')), { onclick: () => connectBest(sortedFiltered()) }),
-      Object.assign(ibtn('info'), { onclick: () => subInfo(sub) }), Object.assign(ibtn('refresh'), { onclick: () => task(async () => { const n = await A('update-sub', sub.id); await refreshDb(); render(); return L(`${n} سرور بروز شد`, `${n} servers updated`); }), style: 'color:var(--accent)' })),
-      el('div', { class: 'u' }, el('span', {}, sub.total >= 0 ? `${fmtBytes(sub.used)} / ${fmtBytes(sub.total)}` : L('حجم نامشخص', 'Traffic unknown')), el('span', { style: exp ? 'color:var(--red)' : '' }, fmtDate(sub.expire))));
-    if (sub.total > 0 && sub.used >= 0) card.append(el('div', { class: 'bar' }, el('i', { style: `width:${Math.min(100, sub.used / sub.total * 100)}%` })));
-    sc.append(card);
+  const flat = view === 'fav' || !!q; const flatList = flat ? sortedFiltered() : [];
+  $('#cap').textContent = `${view === 'fav' ? L('موردعلاقه‌ها', 'Favourites') : L('همه‌ی سرورها', 'All locations')} (${flat ? flatList.length : db.servers.length})`;
+  const box = $('#list'); const keep = box.scrollTop; box.innerHTML = '';
+  if (!db.servers.length) { box.append(el('p', { class: 'dim', style: 'text-align:center;padding:40px 24px' }, L('هنوز سروری نداری. لینک کانفیگ یا سابسکریپشن رو کپی کن و با دکمه‌ی + وارد کن.', 'No locations yet. Copy a config link or subscription and import it with the + button.'))); return; }
+  if (flat) {
+    if (!flatList.length) box.append(el('p', { class: 'dim', style: 'text-align:center;padding:30px' }, L('موردی پیدا نشد.', 'Nothing found.')));
+    flatList.forEach((n) => box.append(rowEl(n)));
+  } else {
+    // best over everything, then one main folder "All configs" (+) -> subscriptions (+) -> servers. Everything starts closed.
+    box.append(bestEl(L('بهترین لوکیشن', 'Best Location'), () => connectBest(orderBy(db.servers))));
+    box.append(groupEl(L('همه‌ی کانفیگ‌ها', 'All configs'), db.servers.length, openAll, '', 'list', false, () => { openAll = !openAll; renderList(); }));
+    if (openAll) {
+      const groups = db.subs.map((x) => [x.id, x.title || x.name]); if (nodesOf('').length) groups.push(['', L('دستی', 'Manual')]);
+      groups.forEach(([id, name]) => {
+        const nodes = orderBy(nodesOf(id)); const open = openSubs.has(id);
+        const fc = nodes.map((n) => flagCode(leadingFlag(n.name))).find(Boolean) || '';
+        box.append(groupEl(name, nodes.length, open, fc, 'place', true, () => { if (open) openSubs.delete(id); else openSubs.add(id); renderList(); }));
+        if (open) {
+          const sub = db.subs.find((x) => x.id === id); if (sub) box.append(subCard(sub));
+          box.append(bestEl(L('بهترین لوکیشن', 'Best Location'), () => connectBest(nodes), true));
+          nodes.forEach((n) => box.append(rowEl(n)));
+        }
+      });
+    }
   }
-  const box = $('#list'); box.innerHTML = '';
-  if (!list.length) { box.append(el('p', { class: 'dim', style: 'text-align:center;padding:40px 24px' }, L('هنوز سروری نداری. لینک کانفیگ یا سابسکریپشن رو کپی کن و با دکمه‌ی + وارد کن.', 'No locations yet. Copy a config link or subscription and import it with the + button.'))); return; }
-  list.forEach((n) => {
-    const d = delays[n.id] ?? pings[n.id];
-    const col = d == null || d === -3 ? 'dim' : d < 0 || d > 800 ? 'bad' : d > 300 ? 'mid' : 'good';
-    const secs = n.security && n.security !== 'none' ? ` / ${n.security}` : '';
-    const more = Object.assign(ibtn('more', 'h'), { onclick: (e) => { e.stopPropagation(); nodeMenu(n, e.clientX, e.clientY); } }); more.dataset.menu = '1';
-    box.append(el('div', { class: 'row' + (n.id === db.selected ? ' sel' : ''), onclick: async () => { db.selected = n.id; await A('select', n.id); renderHeader(); renderList(); if (db.state !== 'off') task(() => A('connect')); } },
-      el('div', { class: 'flag' }, flagCode(leadingFlag(n.name)) ? flagImg(flagCode(leadingFlag(n.name))) : el('span', { html: svg('place') })),
-      el('div', { class: 'nm' }, el('b', {}, stripFlags(n.name) || n.host), el('small', {}, `${n.proto.toUpperCase()} / ${n.net}${secs} · ${n.host}:${n.port}`)),
-      n.fav ? el('span', { html: svg('fav'), style: 'color:var(--accent);width:14px;height:14px;display:flex' }) : null,
-      d != null ? el('span', { class: 'dly ' + col }, d === -3 ? 'UDP' : d < 0 ? 'timeout' : d + ' ms') : null, signal(d), more));
-  });
+  box.scrollTop = keep;
 }
 function closeDlg() { $('#dlg').hidden = true; $('#d-no').hidden = false; $('#d-ok').onclick = $('#d-no').onclick = null; }
 function subInfo(s) {
@@ -303,8 +314,17 @@ function nodeMenu(n, x, y) {
 }
 
 // ---------- header buttons ----------
-$('#b-menu').innerHTML = svg('menu'); $('#b-add').innerHTML = svg('add'); $('#b-best').innerHTML = svg('bolt'); $('#b-best').title = L('اتصال به بهترین سرور', 'Connect to the best server'); $('#b-best').addEventListener('click', () => connectBest(sortedFiltered())); $('#b-more').innerHTML = svg('more'); $('#b-ir-info').innerHTML = svg('info'); $('#b-back').innerHTML = svg('back');
-$('#b-add').dataset.menu = $('#b-more').dataset.menu = '1';
+$('#b-menu').innerHTML = svg('menu'); $('#b-add').innerHTML = svg('add'); $('#b-more').innerHTML = svg('more'); $('#b-ir-info').innerHTML = svg('info'); $('#b-back').innerHTML = svg('back'); $('#b-node').innerHTML = svg('more');
+$('#t-all').innerHTML = svg('place'); $('#t-fav').innerHTML = svg('favb'); $('#t-log').innerHTML = svg('list'); $('#t-search').innerHTML = svg('search');
+$('#b-add').dataset.menu = $('#b-more').dataset.menu = $('#b-node').dataset.menu = '1';
+$('#t-all').title = L('همه‌ی سرورها', 'All locations'); $('#t-fav').title = L('موردعلاقه‌ها', 'Favourites'); $('#t-log').title = L('گزارش', 'Log'); $('#t-search').title = L('جستجو', 'Search'); $('#b-add').title = L('افزودن', 'Add');
+$('#t-all').addEventListener('click', () => { view = 'all'; if (search) { search = false; q = ''; $('#q').value = ''; $('#searchbar').hidden = true; } renderHeader(); renderList(); });
+$('#t-fav').addEventListener('click', () => { view = view === 'fav' ? 'all' : 'fav'; renderHeader(); renderList(); });
+$('#t-log').addEventListener('click', () => openPage('logs'));
+$('#t-search').addEventListener('click', () => { search = !search; if (!search) { q = ''; $('#q').value = ''; } $('#searchbar').hidden = !search; if (search) $('#q').focus(); renderHeader(); renderList(); });
+$('#b-node').addEventListener('click', (e) => { const n = sel(); if (!n) return; const r = e.currentTarget.getBoundingClientRect(); nodeMenu(n, r.left - 150, r.bottom); });
+$('#proto').addEventListener('click', (e) => { const n = sel(); if (!n) return; const r = e.currentTarget.getBoundingClientRect(); nodeMenu(n, r.left, r.bottom); });
+$('#pingbtn').addEventListener('click', () => { const n = sel(); if (!n) return; if (db.state === 'on') refreshLive(); else runDelay([n]); });
 document.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', () => A('win', b.dataset.w)));
 $('#power').addEventListener('click', () => task(() => (db.state === 'off' ? A('connect') : A('disconnect'))));
 $('#ir').addEventListener('change', (e) => task(async () => { const route = e.target.checked ? 'bypass_ir' : 'global'; await A('save-settings', { route }); db.settings.route = route; if (db.state !== 'off') await A('connect'); }));
@@ -455,16 +475,6 @@ $('#b-back').addEventListener('click', async () => {
   if (was === 'settings' && dirty) { dirty = false; await refreshDb(); render(); if (db.state !== 'off') task(() => A('connect')); }
   else { await refreshDb(); render(); }
 });
-
-// ---------- subscription chips: scroll like on a phone (mouse wheel and drag, no scrollbar) ----------
-(function chipsScroll() {
-  const c = $('#chips'); let down = false, moved = false, sx = 0, sl = 0;
-  c.addEventListener('wheel', (e) => { if (c.scrollWidth <= c.clientWidth) return; e.preventDefault(); c.scrollBy({ left: e.deltaY + e.deltaX, behavior: 'smooth' }); }, { passive: false });
-  c.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; down = true; moved = false; sx = e.clientX; sl = c.scrollLeft; });
-  window.addEventListener('pointermove', (e) => { if (!down) return; const dx = e.clientX - sx; if (Math.abs(dx) > 5) moved = true; if (moved) c.scrollLeft = sl - dx; });
-  window.addEventListener('pointerup', () => { down = false; });
-  c.addEventListener('click', (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
-})();
 
 // ---------- live data ----------
 async function refreshExit() { for (let i = 0; i < 3 && db.state === 'on'; i++) { try { const r = await A('exit-info'); if (r && r.ip) { exit = r; renderHeader(); return; } } catch (e) { /* retry */ } await new Promise((r) => setTimeout(r, 2000)); } }

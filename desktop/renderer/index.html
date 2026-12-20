@@ -10,42 +10,41 @@
 <div id="tb"><span class="grab"></span><button data-w="min" title="Minimize">&#8212;</button><button data-w="close" title="Close">&#10005;</button></div>
 
 <div id="app">
-  <header id="hd">
+  <div id="top">
     <div id="hbg" hidden></div>
-    <div class="inner">
-      <div class="top">
-        <button class="ib" id="b-menu"></button>
-        <img src="../assets/logo.png" class="logo" alt="">
-        <b class="wm">AmiricNG</b>
-      </div>
-      <div id="extra">
-        <div class="r cr"><div id="cores"></div><span class="sp"></span><span id="ip">—</span></div>
-      </div>
-      <div class="hero">
-        <div class="hl">
-          <div class="cap" id="irlabel">IRAN BYPASS</div>
-          <div class="r"><label class="sw"><input type="checkbox" id="ir"><i></i></label><button class="ib sm" id="b-ir-info"></button></div>
-          <button id="share" class="share-btn"><span id="shareic"></span><span id="sharelbl">Share VPN</span></button>
+    <header id="hd">
+      <svg id="curve" viewBox="0 0 100 80" preserveAspectRatio="none"><path d="M0 76 H60 C68 76 71 38 82 38 H100" fill="none" vector-effect="non-scaling-stroke"/></svg>
+      <div class="inner">
+        <div class="top">
+          <button class="ib" id="b-menu"></button>
+          <img src="../assets/logo.png" class="logo" alt="">
+          <b class="wm">AmiricNG</b>
         </div>
-        <div class="hc"><button id="power"><svg viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button></div>
-        <div class="hrt"></div>
-      </div>
-      <div class="hname">
-        <div class="st"><span id="pill">OFF</span></div>
+        <div class="pr"><span id="pill">OFF</span><button id="proto"><span id="protoT"></span><i id="protoC"></i></button></div>
         <div id="loc"></div>
-        <div id="ping"></div>
-        <div id="stats"></div>
+        <div id="extra">
+          <div class="r cr"><div id="cores"></div><span class="sp"></span><span class="cap" id="irlabel">IRAN BYPASS</span><label class="sw"><input type="checkbox" id="ir"><i></i></label><button class="ib sm" id="b-ir-info"></button></div>
+          <div class="r sr"><div id="stats"></div><span class="sp"></span><button id="share" class="share-btn"><span id="shareic"></span><span id="sharelbl">Share VPN</span></button></div>
+        </div>
       </div>
-      <div id="qicons"></div>
+      <button id="power"><svg viewBox="0 0 24 24"><path class="arc" d="M6.3 6.8a8 8 0 1 0 11.4 0"/><path class="ln up" d="M12 3v9"/><path class="ln dn" d="M12 12v9.5"/></svg></button>
+    </header>
+    <div id="addr">
+      <button id="pingbtn"><span id="sigbox"></span><span id="ping"></span><i id="pingC"></i></button>
+      <span id="host"></span>
+      <button class="ib" id="b-node"></button>
     </div>
-  </header>
-  <div id="pbar" hidden><i></i></div>
-
-  <div id="searchbar" hidden><input id="q" type="text"></div>
-  <div class="lh"><span class="cap" id="lhtitle">ALL LOCATIONS</span><i class="vr"></i><span class="cap" id="lhcount">0</span><span class="sp"></span><button class="ib" id="b-best"></button><button class="ib" id="b-add"></button><button class="ib" id="b-more"></button></div>
-  <div id="chips"></div>
-  <div id="subcard"></div>
-  <div id="list"></div>
+    <div id="tabs"><div class="in">
+      <button class="ib tab" id="t-all"></button><button class="ib tab" id="t-fav"></button><button class="ib tab" id="t-log"></button><button class="ib tab" id="t-search"></button><button class="ib tab" id="b-add"></button>
+      <span class="sp"></span><button class="ib tab" id="b-more"></button>
+    </div></div>
+  </div>
+  <div id="lp">
+    <div id="pbar" hidden><i></i></div>
+    <div id="searchbar" hidden><input id="q" type="text"></div>
+    <div id="cap"></div>
+    <div id="list"></div>
+  </div>
 </div>
 
 <aside id="drawer"><div class="dh"><img src="../assets/logo.png" alt=""><b>AmiricNG</b></div><div id="dmenu"></div></aside>
