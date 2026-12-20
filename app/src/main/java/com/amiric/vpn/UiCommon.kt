@@ -270,7 +270,7 @@ fun MessageDialog(title: String, text: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-fun UpdateDialog(version: String, progress: Int, error: String, onDownload: () -> Unit, onCancel: () -> Unit) {
+fun UpdateDialog(version: String, progress: Int, error: String, ready: Boolean, onDownload: () -> Unit, onCancel: () -> Unit) {
     val busy = progress >= 0
     AlertDialog(
         onDismissRequest = { if (!busy) onCancel() },
@@ -279,7 +279,9 @@ fun UpdateDialog(version: String, progress: Int, error: String, onDownload: () -
         text = {
             Column {
                 Text(
-                    if (busy) L("در حال دانلود... ${progress}٪", "Downloading... ${progress}%") else L("یه آپدیت جدید از AmiricNG منتشر شده. دانلود و نصب بشه؟", "A new AmiricNG update is available. Download and install it?"),
+                    if (busy) L("در حال دانلود... ${progress}٪", "Downloading... ${progress}%")
+                    else if (ready) L("آپدیت قبلاً دانلود شده و آماده‌ی نصبه.", "The update is already downloaded and ready to install.")
+                    else L("یه آپدیت جدید از AmiricNG منتشر شده. دانلود و نصب بشه؟", "A new AmiricNG update is available. Download and install it?"),
                     color = P.txt, fontSize = 13.sp,
                 )
                 if (busy) {
@@ -292,7 +294,7 @@ fun UpdateDialog(version: String, progress: Int, error: String, onDownload: () -
                 }
             }
         },
-        confirmButton = { if (!busy) TextButton(onClick = onDownload) { Text(L("دانلود", "Download")) } },
+        confirmButton = { if (!busy) TextButton(onClick = onDownload) { Text(if (ready) L("نصب", "Install") else L("دانلود", "Download")) } },
         dismissButton = { TextButton(onClick = onCancel) { Text(L("لغو", "Cancel")) } },
     )
 }
@@ -358,13 +360,26 @@ fun flagCode(emoji: String): String {
     return "" + ('a' + (a - 0x1F1E6)) + ('a' + (b - 0x1F1E6))
 }
 
+/**
+ * Country flag from assets/flags. Small uses (list rows) are decoded at about 160 px so hundreds of high-resolution flags never eat the memory;
+ * [big] (the header background) is decoded in full for a sharp picture.
+ */
 @Composable
-fun FlagImage(cc: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Fit, alignment: Alignment = Alignment.Center) {
+fun FlagImage(cc: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Fit, alignment: Alignment = Alignment.Center, big: Boolean = false) {
     val ctx = LocalContext.current
-    val key = cc.lowercase()
+    val code = cc.lowercase()
+    val key = if (big) "$code@L" else code
     val bmp = remember(key) {
         flagCache[key] ?: runCatching {
-            ctx.assets.open("flags/$key.webp").use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
+            val opts = BitmapFactory.Options()
+            if (!big) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                ctx.assets.open("flags/$code.webp").use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= 160) sample *= 2
+                opts.inSampleSize = sample
+            }
+            ctx.assets.open("flags/$code.webp").use { BitmapFactory.decodeStream(it, null, opts) }?.asImageBitmap()
         }.getOrNull()?.also { flagCache[key] = it }
     }
     if (bmp != null) Image(bitmap = bmp, contentDescription = null, modifier = modifier, contentScale = contentScale, alignment = alignment)

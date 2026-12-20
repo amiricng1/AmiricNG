@@ -611,15 +611,18 @@ object Repo {
 
     class UpdateInfo(val version: String, val url: String, val apk: String)
     var updateInfo by mutableStateOf<UpdateInfo?>(null)
+    var updateReady by mutableStateOf(false)          // the APK is already fully downloaded: the dialog offers "Install" and nothing is downloaded again
     private var updateChecked = false
 
-    /** The APK to download: the universal one (works on every phone), else the one for this phone's CPU. */
+    /** The APK to download: the one built for this phone's CPU (first match in the phone's own preference order), else the universal one. */
     private fun pickApk(assets: org.json.JSONArray?): String {
         if (assets == null) return ""
         val apks = (0 until assets.length()).map { assets.getJSONObject(it) }.filter { it.optString("name").endsWith(".apk") }
-        val a = apks.firstOrNull { it.optString("name").contains("universal") }
-            ?: apks.firstOrNull { x -> android.os.Build.SUPPORTED_ABIS.any { abi -> x.optString("name").contains(abi) } }
-            ?: apks.firstOrNull()
+        for (abi in android.os.Build.SUPPORTED_ABIS) {
+            val m = apks.firstOrNull { it.optString("name").contains(abi) }
+            if (m != null) return m.optString("browser_download_url")
+        }
+        val a = apks.firstOrNull { it.optString("name").contains("universal") } ?: apks.firstOrNull()
         return a?.optString("browser_download_url") ?: ""
     }
 
@@ -641,7 +644,7 @@ object Repo {
                 val j = JSONObject(httpGet("https://api.github.com/repos/$UPDATE_REPO/releases/latest", 10000))
                 val tag = j.optString("tag_name").removePrefix("v")
                 updateChecked = true
-                if (tag.isNotEmpty() && isNewer(tag, appVersion())) updateInfo = UpdateInfo(tag, j.optString("html_url"), pickApk(j.optJSONArray("assets")))
+                if (tag.isNotEmpty() && isNewer(tag, appVersion())) offer(UpdateInfo(tag, j.optString("html_url"), pickApk(j.optJSONArray("assets"))))
             } catch (e: Exception) { /* offline, or the repo is private: try again later */ }
             Unit
         }
@@ -652,7 +655,26 @@ object Repo {
     private var updateJob: kotlinx.coroutines.Job? = null
     private val updScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
-    /** Download the new APK inside the app (with progress), then hand it to Android's installer. */
+    private fun updDir(): File = File(ctx!!.cacheDir, "updates").also { it.mkdirs() }
+    /** One file per version + CPU build, so a different build never reuses it. */
+    private fun apkTarget(u: UpdateInfo): File = File(updDir(), "AmiricNG-${u.version}-" + u.apk.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").take(60))
+
+    /** A finished download of this exact update that Android can still open as a package (a cut-off file cannot), or null. */
+    private fun cachedApk(u: UpdateInfo): File? {
+        if (u.apk.isEmpty()) return null
+        val f = apkTarget(u)
+        if (!f.exists() || f.length() < 100_000) return null
+        val ok = runCatching { ctx!!.packageManager.getPackageArchiveInfo(f.absolutePath, 0) != null }.getOrDefault(false)
+        if (!ok) { f.delete(); return null }
+        return f
+    }
+
+    private fun offer(u: UpdateInfo) {
+        updateReady = runCatching { cachedApk(u) != null }.getOrDefault(false)
+        updateInfo = u
+    }
+
+    /** Download the new APK inside the app (with progress, resumable), then hand it to Android's installer. A finished file is never downloaded twice. */
     fun startUpdate() {
         val u = updateInfo ?: return
         val c = ctx ?: return
@@ -661,35 +683,57 @@ object Repo {
             runCatching { c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u.url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
             return
         }
-        updateError = ""; updateProgress = 0
+        updateError = ""
         updateJob = updScope.launch {
             try {
-                val f = downloadApk(u)
-                withContext(Dispatchers.Main) { updateProgress = -1; updateError = installApk(f) ?: ""; if (updateError.isEmpty()) updateInfo = null }
+                val file: File = cachedApk(u) ?: run {
+                    withContext(Dispatchers.Main) { updateProgress = 0 }
+                    downloadApk(u)
+                }
+                withContext(Dispatchers.Main) {
+                    updateProgress = -1
+                    updateReady = true
+                    updateError = installApk(file) ?: ""
+                    if (updateError.isEmpty()) updateInfo = null     // the file stays cached: asking again later opens the installer straight away
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) { updateProgress = -1; updateError = L("دانلود نشد: ", "Download failed: ") + (e.message ?: "") }
+                withContext(Dispatchers.Main) { updateProgress = -1; updateError = L("دانلود نشد (دفعه‌ی بعد از همین‌جا ادامه می‌ده): ", "Download failed (it will resume next time): ") + (e.message ?: "") }
             }
         }
     }
 
+    /** Cancel keeps the partly downloaded file so the next try continues where it stopped. */
     fun cancelUpdate() { updateJob?.cancel(); updateProgress = -1; updateError = ""; updateInfo = null }
 
     private suspend fun downloadApk(u: UpdateInfo): File = withContext(Dispatchers.IO) {
-        val dir = File(ctx!!.cacheDir, "updates"); dir.mkdirs(); dir.listFiles()?.forEach { it.delete() }
-        val out = File(dir, "AmiricNG-${u.version}.apk")
+        val out = apkTarget(u)
+        val part = File(out.parentFile, out.name + ".part")
+        out.parentFile?.listFiles()?.forEach { if (it != out && it != part) it.delete() }       // other versions / builds
         val viaProxy = state == VState.ON && settings.proxyUser.isEmpty()   // the app's own traffic bypasses the VPN, so use the local proxy when connected
         val proxy = if (viaProxy) Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", activePort)) else Proxy.NO_PROXY
-        val c = URL(u.apk).openConnection(proxy) as HttpURLConnection
+        var have = if (part.exists()) part.length() else 0L
+        var c = URL(u.apk).openConnection(proxy) as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 20000
         c.setRequestProperty("User-Agent", "AmiricNG")
-        if (c.responseCode !in 200..299) error("HTTP ${c.responseCode}")
-        val total = c.contentLengthLong
+        if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
+        var code = c.responseCode
+        if (code == 416) {        // the partial file does not fit this release any more: start again
+            c.disconnect(); part.delete(); have = 0
+            c = URL(u.apk).openConnection(proxy) as HttpURLConnection
+            c.connectTimeout = 15000; c.readTimeout = 20000
+            c.setRequestProperty("User-Agent", "AmiricNG")
+            code = c.responseCode
+        }
+        if (code !in 200..299) error("HTTP $code")
+        val resumed = code == 206
+        if (!resumed) { part.delete(); have = 0 }
+        val total = if (c.contentLengthLong > 0) c.contentLengthLong + have else -1L
         c.inputStream.use { input ->
-            out.outputStream().use { o ->
+            java.io.FileOutputStream(part, resumed).use { o ->
                 val buf = ByteArray(64 * 1024)
-                var done = 0L
+                var done = have
                 var last = -1
                 while (true) {
                     if (!isActive) throw kotlinx.coroutines.CancellationException("cancelled")
@@ -703,6 +747,9 @@ object Repo {
                 }
             }
         }
+        if (total > 0 && part.length() != total) error(L("دانلود ناقص موند", "the download was cut off"))
+        out.delete()
+        if (!part.renameTo(out)) { part.copyTo(out, overwrite = true); part.delete() }
         out
     }
 
@@ -731,7 +778,7 @@ object Repo {
             else if (!isNewer(tag, appVersion())) L("نسخه‌ی شما به‌روزه ($tag).", "You are up to date ($tag).")
             else {
                 updateError = ""; updateProgress = -1
-                updateInfo = UpdateInfo(tag, j.optString("html_url"), pickApk(j.optJSONArray("assets")))
+                offer(UpdateInfo(tag, j.optString("html_url"), pickApk(j.optJSONArray("assets"))))
                 L("نسخه‌ی جدید $tag پیدا شد.", "New version $tag found.")
             }
         } catch (e: Exception) {

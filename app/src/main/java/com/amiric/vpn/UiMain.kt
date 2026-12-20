@@ -7,6 +7,16 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.util.lerp
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -372,8 +382,10 @@ private fun MainScreen(
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         val flagShown = s != VState.OFF && cc.isNotEmpty()
-        val infoBg = if (flagShown) Color.Transparent else InfoNavy
         val panelBg = if (P.bg == Color.Transparent) PanelDark else P.bg
+        val flagA by animateFloatAsState(if (flagShown) 1f else 0f, tween(650), label = "flagA")
+        val infoBg by animateColorAsState(if (flagShown) Color.Transparent else InfoNavy, tween(650), label = "infoBg")
+        val tabBg by animateColorAsState(if (flagShown) Color(0xB3050912) else panelBg, tween(650), label = "tabBg")
         // ping of the selected server: live while connected, otherwise its last test result
         val ping: Int? = if (s == VState.ON) Repo.liveDelay.takeIf { it >= 0 } else node?.let { Repo.delays[it.id] ?: Repo.pings[it.id] }
         val pingTxt = when {
@@ -391,6 +403,7 @@ private fun MainScreen(
             else -> P.green
         }
         var nodeMenu by remember { mutableStateOf(false) }
+        fun testGroup(l: List<Node>) { if (l.isNotEmpty()) runTest(L("تست تموم شد", "Test finished")) { Repo.realDelayAll(l) } }
         fun testSelected() {
             val n = node ?: return
             if (s == VState.ON) scope.launch { Repo.refreshLiveDelay() } else runTest("") { Repo.delays[n.id] = Repo.realDelay(n) }
@@ -399,13 +412,13 @@ private fun MainScreen(
         Column(Modifier.fillMaxSize().background(P.bg).navigationBarsPadding().nestedScroll(nested)) {
             // ================= top block: header + address row + icon tabs. While connected the flag covers all of it =================
             Box(Modifier.fillMaxWidth()) {
-                if (flagShown) {
-                    FlagImage(cc, Modifier.matchParentSize(), ContentScale.Crop, Alignment.TopStart)
-                    Box(Modifier.matchParentSize().background(Color(0x99000000)))
+                if (cc.isNotEmpty() && flagA > 0.01f) {
+                    FlagImage(cc, Modifier.matchParentSize().alpha(flagA), ContentScale.Crop, Alignment.TopStart, big = true)
+                    Box(Modifier.matchParentSize().alpha(flagA).background(Color(0x99000000)))
                 }
                 Column(Modifier.fillMaxWidth()) {
                     // ---------- header ----------
-                    Box(Modifier.fillMaxWidth().then(if (flagShown) Modifier else Modifier.background(OffHeader))) {
+                    Box(Modifier.fillMaxWidth().background(OffHeader, alpha = 1f - flagA)) {
                         val sbTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                         // thin curved line around the power button
                         Canvas(Modifier.matchParentSize()) {
@@ -439,16 +452,12 @@ private fun MainScreen(
                                 }
                             }
                             // big location name: first word bold, the rest light
-                            val nm = node?.let { stripFlags(it.name).ifEmpty { it.host } } ?: L("یک سرور انتخاب کن", "Select a location")
-                            val cut = nm.indexOf(' ')
+                            val nm = node?.host ?: L("یک سرور انتخاب کن", "Select a location")
+                            val titleSp = when { nm.length <= 14 -> 34; nm.length <= 20 -> 28; nm.length <= 28 -> 22; else -> 18 }
                             Text(
-                                buildAnnotatedString {
-                                    if (cut > 0) {
-                                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(nm.substring(0, cut)) }
-                                        withStyle(SpanStyle(fontWeight = FontWeight.Light)) { append(nm.substring(cut)) }
-                                    } else withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(nm) }
-                                },
-                                color = Color.White, fontSize = 34.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = shadowStyle,
+                                nm,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White, fontSize = titleSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = hostStyle,
                                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp),
                             )
                             // core switch (small pills) + Iran bypass, and time / traffic while connected
@@ -490,8 +499,7 @@ private fun MainScreen(
                             Text(pingTxt, color = pingCol, fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 10.dp))
                             Ic(Icons.Default.KeyboardArrowRight, 20, Color.White.copy(alpha = 0.7f))
                         }
-                        Text(node?.host ?: "", color = Color.White, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End,
-                            style = ltr, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                        Spacer(Modifier.weight(1f))
                         Box {
                             IcBtn(Icons.Default.MoreVert, Color.White.copy(alpha = 0.7f), 22) { nodeMenu = true }
                             DropdownMenu(expanded = nodeMenu, onDismissRequest = { nodeMenu = false }) {
@@ -510,7 +518,7 @@ private fun MainScreen(
                     Box(Modifier.fillMaxWidth().background(infoBg)) {
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                                .background(if (flagShown) Color(0xB3050912) else panelBg)
+                                .background(tabBg)
                                 .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -593,14 +601,15 @@ private fun MainScreen(
                             // best location over every server
                             item(key = "best") { BestRow(L("بهترین لوکیشن", "Best Location"), s != VState.CONNECTING) { connectBest(Repo.servers.toList()) } }
                             // the one main folder: All configs  (+)  -> subscriptions -> servers. Everything starts closed.
-                            item(key = "all") { GroupRow(L("همه‌ی کانفیگ‌ها", "All configs"), Repo.servers.size, openAll, "", Icons.Default.List) { openAll = !openAll } }
+                            item(key = "all") { GroupRow(L("همه‌ی کانفیگ‌ها", "All configs"), Repo.servers.size, openAll, "", Icons.Default.List,
+                                onPing = { testGroup(Repo.servers.toList()) }) { openAll = !openAll } }
                             if (openAll) groups.forEach { grp ->
                                 val gid = grp.first
                                 val nodes = nodesOf(gid)
                                 val isOpen = gid in openSubs
                                 item(key = "g$gid") {
                                     val flag = nodes.firstNotNullOfOrNull { x -> flagCode(leadingFlag(x.name)).takeIf { it.isNotEmpty() } } ?: ""
-                                    GroupRow(grp.second, nodes.size, isOpen, flag, Icons.Default.Place, indent = true) { openSubs = if (isOpen) openSubs - gid else openSubs + gid }
+                                    GroupRow(grp.second, nodes.size, isOpen, flag, Icons.Default.Place, indent = true, onPing = { testGroup(nodes) }) { openSubs = if (isOpen) openSubs - gid else openSubs + gid }
                                 }
                                 if (isOpen) {
                                     Repo.subs.firstOrNull { it.id == gid }?.let { sub ->
@@ -632,7 +641,7 @@ private fun MainScreen(
             }, { editing = null })
     }
     deleting?.let { n -> ConfirmDialog(L("این سرور حذف بشه؟", "Delete this server?"), { Repo.removeServer(n); deleting = null }, { deleting = null }) }
-    Repo.updateInfo?.let { u -> UpdateDialog(u.version, Repo.updateProgress, Repo.updateError, { Repo.startUpdate() }, { Repo.cancelUpdate() }) }
+    Repo.updateInfo?.let { u -> UpdateDialog(u.version, Repo.updateProgress, Repo.updateError, Repo.updateReady, { Repo.startUpdate() }, { Repo.cancelUpdate() }) }
     if (infoDlg) MessageDialog(L("عبور ایران", "Iran bypass"),
         L("وقتی روشنه، دامنه‌های .ir (و با Xray + فایل‌های Geo، ترافیک ایران) مستقیم و بدون سرور می‌رن. جزئیات بیشتر: منو > تنظیمات مسیریابی.",
             "When on, .ir domains (and Iran traffic with Xray + geo files) go direct, not through the server. More in Menu > Routing Settings.")) { infoDlg = false }
@@ -712,20 +721,51 @@ private val PanelDark = Color(0xFF050912)
 // disconnected header: dark at the top, grey below (like the picture)
 private val OffHeader = Brush.verticalGradient(0f to Color(0xFF0A090F), 0.42f to Color(0xFF1B1317), 0.62f to Color(0xFF43464C), 1f to Color(0xFF5E6167))
 
-/** Round power button; a ring turns around it while connecting and stays green while connected. */
+/**
+ * Round power button. Pressing it gives a soft squeeze; while connecting a short arc turns around it; when the connection is up the arc
+ * grows into a full green ring, the button pops, a ripple leaves it and a green glow stays. The line of the symbol slides through the ring.
+ */
 @Composable
 private fun PowerButton(s: VState, onClick: () -> Unit) {
-    val rot: State<Float>? = if (s == VState.CONNECTING) {
-        rememberInfiniteTransition(label = "rot").animateFloat(0f, 360f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "rotA")
-    } else null
-    Box(Modifier.size(100.dp), contentAlignment = Alignment.Center) {
-        if (s != VState.OFF) Canvas(Modifier.fillMaxSize()) {
-            val sw = 3.dp.toPx()
-            val d = Size(size.width - sw, size.height - sw)
-            if (s == VState.ON) drawArc(Color(0xFF52E08F), 0f, 360f, false, topLeft = Offset(sw / 2, sw / 2), size = d, style = Stroke(sw))
-            else drawArc(Color.White.copy(alpha = 0.55f), rot?.value ?: 0f, 280f, false, topLeft = Offset(sw / 2, sw / 2), size = d, style = Stroke(sw, cap = StrokeCap.Round))
+    val on = s == VState.ON
+    val busy = s == VState.CONNECTING
+    val t by animateFloatAsState(if (s == VState.OFF) 0f else 1f, tween(450, easing = FastOutSlowInEasing), label = "pwT")
+    val ringAlpha by animateFloatAsState(if (s == VState.OFF) 0f else 1f, tween(350), label = "pwA")
+    val ringColor by animateColorAsState(if (on) Color(0xFF52E08F) else Color.White.copy(alpha = 0.7f), tween(500), label = "pwC")
+    val sweep by animateFloatAsState(if (on) 360f else if (busy) 110f else 0f, tween(650, easing = FastOutSlowInEasing), label = "pwS")
+    val glow by animateFloatAsState(if (on) 1f else 0f, tween(700), label = "pwG")
+    val angle = remember { Animatable(-90f) }
+    LaunchedEffect(busy) { if (busy) { while (true) angle.animateTo(angle.value + 360f, tween(1000, easing = LinearEasing)) } }
+    val ripple = remember { Animatable(1f) }
+    val pop = remember { Animatable(1f) }
+    LaunchedEffect(on) {
+        if (on) {
+            launch { ripple.snapTo(0f); ripple.animateTo(1f, tween(1000, easing = LinearOutSlowInEasing)) }
+            pop.animateTo(1.09f, tween(140))
+            pop.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
         }
-        Box(Modifier.size(84.dp).clip(CircleShape).background(Color.White).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+    }
+    val press = remember { MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val pk by animateFloatAsState(if (pressed) 0.93f else 1f, tween(90), label = "pwP")
+    val green = Color(0xFF52E08F)
+    Box(Modifier.size(100.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.requiredSize(180.dp)) {
+            val c = Offset(size.width / 2, size.height / 2)
+            val btnR = 42.dp.toPx()
+            if (glow > 0f) drawCircle(Brush.radialGradient(listOf(green.copy(alpha = 0.38f * glow), Color.Transparent), c, btnR * 1.9f), btnR * 1.9f, c)
+            if (ripple.value < 1f) drawCircle(green.copy(alpha = 0.55f * (1f - ripple.value)), btnR + 8.dp.toPx() + ripple.value * 34.dp.toPx(), c, style = Stroke(2.dp.toPx()))
+            if (ringAlpha > 0f && sweep > 0f) {
+                val sw = 3.dp.toPx()
+                val rr = 50.dp.toPx() - sw / 2
+                drawArc(ringColor.copy(alpha = ringColor.alpha * ringAlpha), angle.value, sweep, false, topLeft = Offset(c.x - rr, c.y - rr), size = Size(rr * 2, rr * 2), style = Stroke(sw, cap = StrokeCap.Round))
+            }
+        }
+        Box(
+            Modifier.size(84.dp).graphicsLayer { val k = pop.value * pk; scaleX = k; scaleY = k }.clip(CircleShape).background(Color.White)
+                .clickable(interactionSource = press, indication = null, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
             Canvas(Modifier.size(46.dp)) {
                 val sw = 4.5.dp.toPx()
                 val c = Color(0xFF14151C)
@@ -733,9 +773,8 @@ private fun PowerButton(s: VState, onClick: () -> Unit) {
                 val cx = size.width / 2
                 val cy = size.height / 2
                 drawArc(c, -60f, 300f, false, topLeft = Offset(cx - r, cy - r), size = Size(r * 2, r * 2), style = Stroke(sw, cap = StrokeCap.Round))
-                // off: the line points down out of the ring; on: it points up through the gap (classic power symbol)
-                if (s == VState.OFF) drawLine(c, Offset(cx, cy), Offset(cx, cy + r * 1.45f), sw, StrokeCap.Round)
-                else drawLine(c, Offset(cx, cy - r * 1.25f), Offset(cx, cy + r * 0.05f), sw, StrokeCap.Round)
+                // off: the line points down out of the ring; on: it has slid up through the gap (classic power symbol)
+                drawLine(c, Offset(cx, lerp(cy, cy - r * 1.25f, t)), Offset(cx, lerp(cy + r * 1.45f, cy + r * 0.05f, t)), sw, StrokeCap.Round)
             }
         }
     }
@@ -761,13 +800,14 @@ private fun BestRow(label: String, enabled: Boolean, indent: Boolean = false, on
 
 /** A folder row (All configs / a subscription): flag or icon, name, count and + / - on the right. */
 @Composable
-private fun GroupRow(title: String, count: Int, open: Boolean, cc: String, icon: ImageVector, indent: Boolean = false, onClick: () -> Unit) {
+private fun GroupRow(title: String, count: Int, open: Boolean, cc: String, icon: ImageVector, indent: Boolean = false, onPing: (() -> Unit)? = null, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = if (indent) 28.dp else 16.dp, end = 16.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(42.dp).clip(CircleShape).background(P.panel), contentAlignment = Alignment.Center) {
             if (cc.isNotEmpty()) FlagImage(cc, Modifier.fillMaxSize(), ContentScale.Crop) else Ic(icon, 22, P.dim)
         }
         Text(title, color = P.txt, fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 14.dp))
-        Text("$count", color = P.dim, fontSize = 13.sp, modifier = Modifier.padding(end = 12.dp))
+        if (onPing != null) IcBtn(BoltIcon, P.amber, 22, onPing)
+        Text("$count", color = P.dim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
         Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
             if (open) Box(Modifier.width(16.dp).height(2.dp).background(P.txt)) else Ic(Icons.Default.Add, 26, P.txt)
         }

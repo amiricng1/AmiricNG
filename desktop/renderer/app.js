@@ -99,15 +99,14 @@ function renderHeader() {
   $('#hd').className = s === 'on' ? 'on' : s === 'connecting' ? 'busy' : '';
   $('#pill').textContent = s === 'on' ? 'ON' : s === 'connecting' ? '•••' : 'OFF';
   $('#protoT').textContent = node ? `${node.proto.toUpperCase()}  ${node.port}` : ''; $('#proto').hidden = !node;
-  // big name: first word bold, the rest light
-  const nm = node ? stripFlags(node.name) || node.host : L('یک سرور انتخاب کن', 'Select a location'); const loc = $('#loc'); loc.innerHTML = ''; const i = nm.indexOf(' ');
-  if (i > 0) loc.append(el('b', {}, nm.slice(0, i)), nm.slice(i)); else loc.append(el('b', {}, nm));
-  $('#host').textContent = node ? node.host : '';
+  // the big title is the server address (smaller for long hosts)
+  const nm = node ? node.host : L('یک سرور انتخاب کن', 'Select a location'); const loc = $('#loc'); loc.textContent = nm;
+  loc.style.fontSize = (nm.length <= 14 ? 32 : nm.length <= 20 ? 26 : nm.length <= 28 ? 21 : 17) + 'px';
   // the flag is only shown while connecting / connected (exit country when connected, otherwise the selected server's flag)
   const cc = s === 'on' && exit.cc ? exit.cc.toLowerCase() : node ? flagCode(leadingFlag(node.name)) : '';
   const show = s !== 'off' && !!cc; const bg = $('#hbg'); const want = show ? `url("flags/${cc}.webp")` : '';
-  if (bg.dataset.v !== want) { bg.dataset.v = want; bg.style.backgroundImage = want; }
-  bg.hidden = !show; $('#top').classList.toggle('flag', show);
+  if (show && bg.dataset.v !== want) { bg.dataset.v = want; bg.style.backgroundImage = want; }
+  $('#top').classList.toggle('flag', show);
   const c = $('#cores'); c.innerHTML = '';
   [['xray', 'Xray'], ['singbox', 'sing-box']].forEach(([id, label]) => c.append(el('button', {
     class: db.settings.engine === id ? 'on' : '',
@@ -144,10 +143,12 @@ function signal(d) {
   const bars = d == null || d < 0 ? 0 : d < 150 ? 4 : d < 300 ? 3 : d < 600 ? 2 : 1;
   const s = el('span', { class: 'sig' }); for (let i = 0; i < 4; i++) s.append(el('i', { class: i < bars ? 'on' : '', style: `height:${35 + 22 * i}%` })); return s;
 }
+const testGroup = (l) => { if (l.length) runDelay(l); };
 const flagBox = (cc, icon) => el('div', { class: 'fl' }, cc ? flagImg(cc) : el('span', { html: svg(icon) }));
 function bestEl(label, fn, indent) { return el('div', { class: 'best' + (indent ? ' in' : '') + (db.state === 'connecting' ? ' dis' : ''), onclick: fn }, flagBox('', 'bolt'), el('div', { class: 't' }, label), el('i', { class: 'chev' })); }
-function groupEl(title, count, open, cc, icon, indent, fn) {
-  return el('div', { class: 'grp' + (indent ? ' in' : ''), onclick: fn }, flagBox(cc, icon), el('div', { class: 't' }, title), el('span', { class: 'n' }, count),
+function groupEl(title, count, open, cc, icon, indent, fn, testFn) {
+  return el('div', { class: 'grp' + (indent ? ' in' : ''), onclick: fn }, flagBox(cc, icon), el('div', { class: 't' }, title),
+    testFn ? Object.assign(ibtn('bolt', 'bolt', L('تست پینگ همه‌ی سرورها', 'Test every server')), { onclick: (e) => { e.stopPropagation(); testFn(); } }) : null, el('span', { class: 'n' }, count),
     el('span', { class: 'pm' }, open ? el('i', { class: 'minus' }) : el('span', { html: svg('add') })));
 }
 function subCard(sub) {
@@ -180,13 +181,13 @@ function renderList() {
   } else {
     // best over everything, then one main folder "All configs" (+) -> subscriptions (+) -> servers. Everything starts closed.
     box.append(bestEl(L('بهترین لوکیشن', 'Best Location'), () => connectBest(orderBy(db.servers))));
-    box.append(groupEl(L('همه‌ی کانفیگ‌ها', 'All configs'), db.servers.length, openAll, '', 'list', false, () => { openAll = !openAll; renderList(); }));
+    box.append(groupEl(L('همه‌ی کانفیگ‌ها', 'All configs'), db.servers.length, openAll, '', 'list', false, () => { openAll = !openAll; renderList(); }, () => testGroup(db.servers)));
     if (openAll) {
       const groups = db.subs.map((x) => [x.id, x.title || x.name]); if (nodesOf('').length) groups.push(['', L('دستی', 'Manual')]);
       groups.forEach(([id, name]) => {
         const nodes = orderBy(nodesOf(id)); const open = openSubs.has(id);
         const fc = nodes.map((n) => flagCode(leadingFlag(n.name))).find(Boolean) || '';
-        box.append(groupEl(name, nodes.length, open, fc, 'place', true, () => { if (open) openSubs.delete(id); else openSubs.add(id); renderList(); }));
+        box.append(groupEl(name, nodes.length, open, fc, 'place', true, () => { if (open) openSubs.delete(id); else openSubs.add(id); renderList(); }, () => testGroup(nodes)));
         if (open) {
           const sub = db.subs.find((x) => x.id === id); if (sub) box.append(subCard(sub));
           box.append(bestEl(L('بهترین لوکیشن', 'Best Location'), () => connectBest(nodes), true));

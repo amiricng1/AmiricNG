@@ -11,6 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Sharp country flags (the bundled ones stay if the download fails)
+        run: bash scripts/fetch-flags.sh app/src/main/assets/flags
+
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
 

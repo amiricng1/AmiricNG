@@ -23,10 +23,12 @@ svg.ic { width: 22px; height: 22px; fill: currentColor; display: block; }
 
 /* ===== top block: header + address row + icon tabs. While connecting / connected the flag covers all of it ===== */
 #top { position: relative; flex: none; }
-#hbg { position: absolute; inset: 0; z-index: 0; background-size: cover; background-position: left top; background-repeat: no-repeat; }
+#hbg { position: absolute; inset: 0; z-index: 0; background-size: cover; background-position: left top; background-repeat: no-repeat; opacity: 0; transition: opacity .65s ease; }
+#top.flag #hbg { opacity: 1; }
 #hbg::after { content: ""; position: absolute; inset: 0; background: #00000099; }
-#hd { position: relative; z-index: 1; background: linear-gradient(180deg, #0A090F 0%, #1B1317 42%, #43464C 62%, #5E6167 100%); }
-#top.flag #hd { background: transparent; }
+#hd { position: relative; z-index: 1; }
+#hd::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, #0A090F 0%, #1B1317 42%, #43464C 62%, #5E6167 100%); transition: opacity .65s ease; }
+#top.flag #hd::before { opacity: 0; }
 #hd .inner { position: relative; padding: 32px 18px 12px; text-shadow: 0 2px 8px #000c; }
 #hd .inner .ib, #hd .inner svg { text-shadow: none; }
 #curve { position: absolute; left: 0; top: 0; width: 100%; height: 80px; pointer-events: none; }
@@ -42,7 +44,7 @@ svg.ic { width: 22px; height: 22px; fill: currentColor; display: block; }
 #proto { display: flex; align-items: center; font-size: 19px; font-weight: 600; color: #fff; padding: 2px 4px; border-radius: 8px; }
 #proto:hover { background: #ffffff1a; }
 #protoC, #pingC { display: block; width: 8px; height: 8px; border-top: 2px solid #ffffffb3; border-right: 2px solid #ffffffb3; transform: rotate(45deg); margin: 0 6px 0 2px; }
-#loc { margin-top: 12px; font-size: 32px; line-height: 1.15; font-weight: 300; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: ltr; }
+#loc { margin-top: 12px; font-size: 32px; line-height: 1.15; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: ltr; }
 #loc b { font-weight: 700; }
 #extra { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
 .cr { gap: 8px; }
@@ -57,27 +59,36 @@ svg.ic { width: 22px; height: 22px; fill: currentColor; display: block; }
 .share-btn.on { background: #fff; color: var(--onacc); text-shadow: none; }
 .share-btn svg.ic { width: 16px; height: 16px; }
 
-/* round power button, top right; a ring turns around it while connecting and is green while connected */
-#power { position: absolute; right: 24px; top: 46px; width: 84px; height: 84px; border-radius: 50%; background: #fff; display: grid; place-items: center; z-index: 2; }
-#power::after { content: ""; position: absolute; inset: -8px; border-radius: 50%; border: 3px solid transparent; pointer-events: none; }
-#hd.on #power::after { border-color: #52E08F; }
-#hd.busy #power::after { border-color: #ffffff30; border-top-color: #ffffffaa; animation: spin 1.1s linear infinite; }
+/* round power button, top right. Pressing squeezes it; while connecting a short arc turns around it; when the connection is up the arc grows into a full green ring,
+   the button pops, a ripple leaves it and a green glow stays. The line of the symbol slides through the ring. */
+#power { position: absolute; right: 24px; top: 46px; width: 84px; height: 84px; border-radius: 50%; background: #fff; display: grid; place-items: center; z-index: 2; transition: transform .1s ease, box-shadow .7s ease; }
+#power:active { transform: scale(.93); }
+#hd.on #power { box-shadow: 0 0 34px #52E08F66; animation: pop .5s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes pop { 0% { transform: scale(1); } 35% { transform: scale(1.09); } 100% { transform: scale(1); } }
+#power .ico { width: 46px; height: 46px; fill: none; stroke: #14151C; stroke-width: 2.4; stroke-linecap: round; }
+#power .ln { transition: transform .45s cubic-bezier(.4, 0, .2, 1); }
+#hd:not(.on):not(.busy) #power .ln { transform: translateY(9.5px); }
+#power .ring { position: absolute; inset: -9px; width: calc(100% + 18px); height: calc(100% + 18px); overflow: visible; fill: none; opacity: 0; transition: opacity .35s ease; animation: spin 1.1s linear infinite; animation-play-state: paused; }
+#power .ring circle { stroke: #ffffffb3; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 0 100; transition: stroke-dasharray .65s cubic-bezier(.4, 0, .2, 1), stroke .5s ease; transform-origin: 50% 50%; }
+#hd.busy #power .ring, #hd.on #power .ring { opacity: 1; animation-play-state: running; }
+#hd.busy #power .ring circle { stroke-dasharray: 30 70; }
+#hd.on #power .ring circle { stroke: #52E08F; stroke-dasharray: 100 0; }
 @keyframes spin { to { transform: rotate(360deg); } }
-#power svg { width: 46px; height: 46px; fill: none; stroke: #14151C; stroke-width: 2.4; stroke-linecap: round; }
-#hd:not(.on):not(.busy) #power .up, #hd.on #power .dn, #hd.busy #power .dn { display: none; }
+#power .rip { position: absolute; inset: -9px; border-radius: 50%; border: 2px solid #52E08F; opacity: 0; pointer-events: none; }
+#hd.on #power .rip { animation: ripple 1s ease-out 1; }
+@keyframes ripple { from { transform: scale(1); opacity: .6; } to { transform: scale(1.55); opacity: 0; } }
 
 /* address row: ping | server address | menu */
-#addr { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; background: #0D1830; }
+#addr { position: relative; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; background: #0D1830; transition: background-color .65s ease; }
 #top.flag #addr { background: transparent; }
 #pingbtn { display: flex; align-items: center; gap: 8px; padding: 6px; border-radius: 10px; font-size: 20px; font-weight: 500; color: #fff; }
 #pingbtn:hover { background: #ffffff14; }
-#host { flex: 1; min-width: 0; text-align: right; font-size: 20px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: ltr; }
 #addr .ib { color: #ffffffb3; }
 
 /* icon tabs on a rounded panel (the navy of the address row shows through at the corners) */
-#tabs { position: relative; z-index: 1; background: #0D1830; }
+#tabs { position: relative; z-index: 1; background: #0D1830; transition: background-color .65s ease; }
 #top.flag #tabs { background: transparent; }
-#tabs .in { display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-radius: 26px 26px 0 0; background: #050912; border: 1px solid #ffffff26; border-bottom: 0; }
+#tabs .in { display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-radius: 26px 26px 0 0; background: #050912; border: 1px solid #ffffff26; border-bottom: 0; transition: background-color .65s ease; }
 #top.flag #tabs .in { background: #050912b3; }
 .ib.tab { color: #ffffffe0; }
 .ib.tab.on { background: #fff; color: #14151C; }
@@ -195,3 +206,6 @@ svg.ic { width: 22px; height: 22px; fill: currentColor; display: block; }
 #scan .sbar { position: relative; display: flex; gap: 8px; padding: 42px 14px 0; }
 #scan .sbar .btn { background: #0008; border-color: #ffffff30; color: #fff; }
 #scan #scanhint { position: absolute; left: 20px; right: 20px; bottom: 30px; text-align: center; background: #0008; border-radius: 12px; padding: 8px 12px; font-size: 13px; }
+
+.grp .bolt { color: var(--amber); }
+.grp .bolt:hover { color: #ffd98a; }
