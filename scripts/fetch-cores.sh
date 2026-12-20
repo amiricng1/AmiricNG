@@ -13,10 +13,10 @@ SB="https://github.com/SagerNet/sing-box/releases/download"
 XRAY_FALLBACK="${XRAY_FALLBACK:-v26.11.9}"
 mkdir -p "$ASSETS"
 
-# ---- sing-box: newest stable (GitHub "latest" redirect), then fall back to 1.13.x / 1.12.x ----
+# ---- sing-box: newest stable (GitHub "latest" redirect), then fall back to 1.14.x / 1.13.x / 1.12.x ----
 latest="$(curl -fsSIL --http1.1 --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/SagerNet/sing-box/releases/latest | sed -n 's#.*/tag/v\(.*\)#\1#p')"
 SB_VER=""
-for v in $latest $(seq 30 -1 0 | sed 's/^/1.13./') $(seq 30 -1 0 | sed 's/^/1.12./'); do
+for v in $latest $(seq 30 -1 0 | sed 's/^/1.14./') $(seq 30 -1 0 | sed 's/^/1.13./') $(seq 30 -1 0 | sed 's/^/1.12./'); do
   [ -n "$v" ] || continue
   if "${C[@]}" -r 0-0 -o /dev/null "$SB/v$v/sing-box-$v-linux-arm64.tar.gz"; then SB_VER="$v"; break; fi
 done

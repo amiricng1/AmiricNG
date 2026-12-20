@@ -345,6 +345,37 @@ object Repo {
         } finally { testRuns-- }
     }
 
+    /** TCP-pings only [list] and leaves the numbers of the other servers alone. */
+    suspend fun pingList(list: List<Node>) {
+        testRuns++
+        try {
+            list.forEach { pings.remove(it.id) }
+            val sem = Semaphore(24)
+            coroutineScope {
+                list.map { n ->
+                    async(Dispatchers.IO) {
+                        val ms = sem.withPermit { tcpPing(n) }
+                        withContext(Dispatchers.Main) { pings[n.id] = ms }
+                    }
+                }.awaitAll()
+            }
+        } finally { testRuns-- }
+    }
+
+    /**
+     * The server with the lowest delay in [list]: a real-delay test first (what the user actually feels),
+     * a plain TCP ping as the fallback when no server answered the real test. Null when nothing answers.
+     */
+    suspend fun findBest(list: List<Node>): Pair<Node, Int>? {
+        if (list.isEmpty()) return null
+        realDelayAll(list)
+        var best = list.filter { (delays[it.id] ?: -1) >= 0 }.minByOrNull { delays[it.id] ?: Int.MAX_VALUE }
+        if (best != null) return best to (delays[best.id] ?: 0)
+        pingList(list)
+        best = list.filter { (pings[it.id] ?: -1) >= 0 }.minByOrNull { pings[it.id] ?: Int.MAX_VALUE }
+        return best?.let { it to (pings[it.id] ?: 0) }
+    }
+
     private val dnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
 
     private val pinCache = java.util.concurrent.ConcurrentHashMap<String, String>()

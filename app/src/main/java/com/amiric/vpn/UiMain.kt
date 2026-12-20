@@ -39,6 +39,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -87,6 +89,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -144,6 +155,10 @@ fun stripFlags(name: String): String {
 }
 
 private fun fmtDate(sec: Long): String = if (sec <= 0) "∞" else SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(sec * 1000))
+
+// readable on top of any flag
+private val shadowStyle = TextStyle(shadow = Shadow(Color(0xCC000000), Offset(0f, 2f), 8f))
+private val hostStyle = TextStyle(textDirection = TextDirection.Ltr, shadow = Shadow(Color(0xCC000000), Offset(0f, 2f), 8f))
 
 // ---------- app shell ----------
 @Composable
@@ -265,7 +280,13 @@ private fun MainScreen(
     var moreMenu by remember { mutableStateOf(false) }
     var infoDlg by remember { mutableStateOf(false) }
     var subInfo by remember { mutableStateOf<Sub?>(null) }
+    var scanner by remember { mutableStateOf(false) }
+    var qrShow by remember { mutableStateOf<Pair<String, String>?>(null) }     // title to text
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val ctx = LocalContext.current
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) task { val n = QrCodec.importFromUri(ctx, uri); L("$n سرور اضافه شد", "$n servers added") }
+    }
 
     LaunchedEffect(s) {
         if (s == VState.ON) {
@@ -306,6 +327,22 @@ private fun MainScreen(
             try { block(); if (done.isNotEmpty()) Repo.toast(done) } catch (e: CancellationException) { throw e } catch (e: Exception) { Repo.toast(e.message ?: "error") }
         }
     }
+    // Tests every server of the current tab, picks the one with the lowest delay and connects to it (or switches to it when already connected).
+    fun connectBest(l: List<Node>) {
+        if (l.isEmpty()) { Repo.toast(L("سروری برای تست نیست.", "No servers to test.")); return }
+        Repo.testJob?.cancel()
+        Repo.testJob = scope.launch {
+            try {
+                Repo.toast(L("در حال پیدا کردن بهترین سرور...", "Finding the best server..."))
+                val (best, ms) = Repo.findBest(l) ?: error(L("هیچ سروری جواب نداد.", "No server responded."))
+                Repo.selectedId = best.id
+                Repo.save()
+                if (Repo.state == VState.OFF) a.toggle() else a.reconnect()
+                val nm = stripFlags(best.name).ifEmpty { best.host }
+                Repo.toast(L("بهترین سرور: $nm ($ms ms)", "Best server: $nm ($ms ms)"))
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { Repo.toast(e.message ?: "error") }
+        }
+    }
     // update check: on start, and again once connected in case GitHub was unreachable before
     LaunchedEffect(s) { if (s == VState.OFF || s == VState.ON) Repo.autoCheckUpdate() }
     LaunchedEffect(Unit) {
@@ -333,108 +370,122 @@ private fun MainScreen(
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(Modifier.fillMaxSize().background(P.bg).navigationBarsPadding().nestedScroll(nested)) {
-            // ---------------- header (compact; the logo gradient is the window background) ----------------
-            Column(Modifier.statusBarsPadding().padding(horizontal = 16.dp).padding(bottom = 4.dp)) {
-                Row(Modifier.fillMaxWidth().height(46.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = openDrawer), contentAlignment = Alignment.CenterStart) {
-                        Ic(Icons.Default.Menu, 26, Color.White)
-                    }
-                    Image(painterResource(R.drawable.logo), null, Modifier.padding(start = 4.dp).size(28.dp))
-                    Text("AmiricNG", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
+            // ---------------- header: the country flag is the background, the power button sits in the middle ----------------
+            Box(Modifier.fillMaxWidth().then(if (P.bg == Color.Transparent) Modifier else Modifier.background(Color(0xFF01132F)))) {
+                if (cc.isNotEmpty()) {
+                    FlagImage(cc, Modifier.matchParentSize(), ContentScale.Crop)
+                    // dark veil: the white texts stay readable on any flag, and the flag fades into the page colour at the bottom
+                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0x66000A1E), Color(0x8C000A1E), Color(0xE601132F)))))
                 }
-
-                // core switch (Xray / sing-box) + live ping right next to it + exit IP
-                AnimatedVisibility(extras) {
-                    Row(Modifier.padding(top = 2.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        listOf("xray" to "Xray", "singbox" to "sing-box").forEach { (id, label) ->
-                            val on = Repo.settings.engine == id
-                            Text(label, color = if (on) P.onAccent else Color.White.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(end = 6.dp).clip(RoundedCornerShape(14.dp))
-                                    .background(if (on) P.accent else Color(0x26FFFFFF))
-                                    .clickable { if (!on) { updSettings { it.copy(engine = id) }; Repo.dirty = false; a.reconnect() } }
-                                    .padding(horizontal = 11.dp, vertical = 4.dp))
+                Column(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp).padding(bottom = 4.dp)) {
+                    Row(Modifier.fillMaxWidth().height(46.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClick = openDrawer), contentAlignment = Alignment.CenterStart) {
+                            Ic(Icons.Default.Menu, 26, Color.White)
                         }
-                        if (s == VState.ON && Repo.activeEngine.isNotEmpty() && Repo.activeEngine != Repo.settings.engine)
-                            Text("→ ${if (Repo.activeEngine == "xray") "Xray" else "sing-box"}", color = P.amber, fontSize = 12.sp, modifier = Modifier.padding(end = 6.dp))
-                        if (s == VState.ON)
-                            Text(if (Repo.liveDelay >= 0) "${Repo.liveDelay} ms" else "ping —", color = if (Repo.liveDelay in 0..300) P.green else P.amber,
-                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clickable { scope.launch { Repo.refreshLiveDelay() } })
-                        Spacer(Modifier.weight(1f))
-                        Text(if (s == VState.ON) Repo.exitIp.ifEmpty { "…" } else "—", color = P.txt.copy(alpha = 0.85f), fontSize = 13.sp)
+                        Image(painterResource(R.drawable.logo), null, Modifier.padding(start = 4.dp).size(28.dp))
+                        Text("AmiricNG", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold, style = shadowStyle, modifier = Modifier.padding(start = 8.dp))
                     }
-                }
 
-                // hero: bypass switch (left) | flag (centre) | power (right)
-                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(L("عبور ایران", "IRAN BYPASS"), color = P.dim, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AmiricSwitch(checked = Repo.settings.routePreset == "bypass_ir", onCheckedChange = { on ->
-                                updSettings { it.copy(routePreset = if (on) "bypass_ir" else "global") }; Repo.dirty = false; a.reconnect()
-                            })
-                            IcBtn(Icons.Default.Info, P.dim, 20) { infoDlg = true }
+                    // core switch (Xray / sing-box, small pills) + exit IP
+                    AnimatedVisibility(extras) {
+                        Row(Modifier.padding(top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            listOf("xray" to "Xray", "singbox" to "sing-box").forEach { (id, label) ->
+                                val on = Repo.settings.engine == id
+                                Text(label, color = if (on) P.onAccent else Color.White.copy(alpha = 0.9f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(end = 5.dp).clip(RoundedCornerShape(11.dp))
+                                        .background(if (on) P.accent else Color(0x40000000))
+                                        .clickable { if (!on) { updSettings { it.copy(engine = id) }; Repo.dirty = false; a.reconnect() } }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp))
+                            }
+                            if (s == VState.ON && Repo.activeEngine.isNotEmpty() && Repo.activeEngine != Repo.settings.engine)
+                                Text("→ ${if (Repo.activeEngine == "xray") "Xray" else "sing-box"}", color = P.amber, fontSize = 11.sp, modifier = Modifier.padding(end = 5.dp))
+                            Spacer(Modifier.weight(1f))
+                            Text(if (s == VState.ON) Repo.exitIp.ifEmpty { "…" } else "—", color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, style = shadowStyle)
                         }
                     }
-                    Box(Modifier.width(120.dp).height(78.dp), contentAlignment = Alignment.Center) {
-                        if (cc.isNotEmpty()) FlagImage(cc, Modifier.fillMaxSize().padding(4.dp).clip(RoundedCornerShape(10.dp)))
-                        else Image(painterResource(R.drawable.logo), null, Modifier.size(64.dp).alpha(0.9f))
-                    }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+
+                    // hero: bypass switch (left) | power button (centre, where the flag used to be)
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(L("عبور ایران", "IRAN BYPASS"), color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp, style = shadowStyle)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                AmiricSwitch(checked = Repo.settings.routePreset == "bypass_ir", onCheckedChange = { on ->
+                                    updSettings { it.copy(routePreset = if (on) "bypass_ir" else "global") }; Repo.dirty = false; a.reconnect()
+                                })
+                                IcBtn(Icons.Default.Info, Color.White.copy(alpha = 0.85f), 20) { infoDlg = true }
+                            }
+                        }
                         // power button: octagon like the logo, white disc, status-coloured border
                         Box(
-                            Modifier.size(80.dp).graphicsLayer { val k = pulse?.value ?: 1f; scaleX = k; scaleY = k }.border(3.dp, ringAnim, OctagonShape).padding(6.dp).clip(OctagonShape).background(Color.White).clickable(onClick = a.toggle),
+                            Modifier.size(96.dp).graphicsLayer { val k = pulse?.value ?: 1f; scaleX = k; scaleY = k }.border(3.dp, ringAnim, OctagonShape).padding(6.dp).clip(OctagonShape).background(Color.White).clickable(onClick = a.toggle),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Canvas(Modifier.size(32.dp)) {
+                            Canvas(Modifier.size(38.dp)) {
                                 val sw = 5.dp.toPx()
                                 val c = Color(0xFF01132F)
                                 drawArc(c, -60f, 300f, false, topLeft = Offset(sw / 2, sw / 2), size = Size(size.width - sw, size.height - sw), style = Stroke(sw, cap = StrokeCap.Round))
                                 drawLine(c, Offset(size.width / 2, sw / 2), Offset(size.width / 2, size.height * 0.48f), sw, StrokeCap.Round)
                             }
                         }
+                        Spacer(Modifier.weight(1f))
                     }
-                }
 
-                // status + name, centred under the flag
-                Column(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // status, server address, its ping and (when connected) time + traffic - no protocol and no config name any more
+                    Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(when (s) { VState.ON -> "ON"; VState.CONNECTING -> "···"; else -> "OFF" }, color = pillColor, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0x44000000)).border(1.dp, pillColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0x55000000)).border(1.dp, pillColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
                                 .padding(horizontal = 13.dp, vertical = 3.dp))
-                        Text(node?.let { "${it.proto.uppercase()} ${it.port}" } ?: "—", color = pillColor, fontSize = 16.sp, modifier = Modifier.padding(start = 10.dp))
+                        Text(
+                            node?.host ?: L("یک سرور انتخاب کن", "Select a location"),
+                            color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = hostStyle, modifier = Modifier.padding(top = 6.dp),
+                        )
+                        // ping right under the address: live while connected, otherwise the last test result of this server
+                        val ping: Int? = if (s == VState.ON) Repo.liveDelay.takeIf { it >= 0 } else node?.let { Repo.delays[it.id] ?: Repo.pings[it.id] }
+                        val pingTxt = when {
+                            ping != null && ping >= 0 -> "$ping ms"
+                            s == VState.ON -> "ping —"
+                            ping == -3 -> "UDP"
+                            ping != null -> "timeout"
+                            else -> " "
+                        }
+                        val pingCol = when {
+                            s == VState.ON && ping == null -> P.amber
+                            ping == null || ping == -3 -> Color.White.copy(alpha = 0.8f)
+                            ping < 0 || ping > 800 -> P.red
+                            ping > 300 -> P.amber
+                            else -> P.green
+                        }
+                        Text(pingTxt, color = pingCol, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, style = shadowStyle,
+                            modifier = Modifier.padding(top = 1.dp).clickable(enabled = s == VState.ON) { scope.launch { Repo.refreshLiveDelay() } })
+                        AnimatedVisibility(extras) {
+                            if (s == VState.ON) Text("↓ ${fmtSpeed(Repo.downBps)}   ↑ ${fmtSpeed(Repo.upBps)}   $time", color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp, style = shadowStyle, modifier = Modifier.padding(top = 2.dp))
+                            else if (s == VState.CONNECTING) Text(Repo.note.ifEmpty { L("در حال اتصال...", "Connecting...") }, color = P.amber, fontSize = 12.sp, style = shadowStyle, modifier = Modifier.padding(top = 2.dp))
+                        }
                     }
-                    Text(
-                        node?.let { stripFlags(it.name).ifEmpty { it.host } } ?: L("یک سرور انتخاب کن", "Select a location"),
-                        color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                    AnimatedVisibility(extras) {
-                        if (s == VState.ON) Text("↓ ${fmtSpeed(Repo.downBps)}   ↑ ${fmtSpeed(Repo.upBps)}   $time", color = P.dim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                        else if (s == VState.CONNECTING) Text(Repo.note.ifEmpty { L("در حال اتصال...", "Connecting...") }, color = P.amber, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
-                    }
-                }
 
-                // quick icons, centred
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    val icons = listOf(
-                        Icons.Default.Place to "all",
-                        (if (view == "fav") Icons.Default.Favorite else Icons.Default.FavoriteBorder) to "fav",
-                        Icons.Default.List to "log",
-                        Icons.Default.Search to "search",
-                        (if (collapsed) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp) to "collapse",
-                    )
-                    icons.forEach { (ic, id) ->
-                        val on = (id == "all" && view == "all") || (id == "fav" && view == "fav") || (id == "search" && search)
-                        Box(Modifier.padding(horizontal = 2.dp).size(38.dp).clip(CircleShape).background(if (on) Color(0x33FFFFFF) else Color.Transparent)
-                            .clickable {
-                                when (id) {
-                                    "all" -> view = "all"
-                                    "fav" -> view = if (view == "fav") "all" else "fav"
-                                    "log" -> openLogs()
-                                    "search" -> { search = !search; if (!search) q = "" }
-                                    else -> collapsed = !collapsed
-                                }
-                            }, contentAlignment = Alignment.Center) { Ic(ic, 21, if (on) Color.White else P.dim) }
+                    // quick icons, centred
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        val icons = listOf(
+                            Icons.Default.Place to "all",
+                            (if (view == "fav") Icons.Default.Favorite else Icons.Default.FavoriteBorder) to "fav",
+                            Icons.Default.List to "log",
+                            Icons.Default.Search to "search",
+                            (if (collapsed) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp) to "collapse",
+                        )
+                        icons.forEach { (ic, id) ->
+                            val on = (id == "all" && view == "all") || (id == "fav" && view == "fav") || (id == "search" && search)
+                            Box(Modifier.padding(horizontal = 2.dp).size(38.dp).clip(CircleShape).background(if (on) Color(0x44FFFFFF) else Color.Transparent)
+                                .clickable {
+                                    when (id) {
+                                        "all" -> view = "all"
+                                        "fav" -> view = if (view == "fav") "all" else "fav"
+                                        "log" -> openLogs()
+                                        "search" -> { search = !search; if (!search) q = "" }
+                                        else -> collapsed = !collapsed
+                                    }
+                                }, contentAlignment = Alignment.Center) { Ic(ic, 21, if (on) Color.White else Color.White.copy(alpha = 0.75f)) }
+                        }
                     }
                 }
             }
@@ -454,6 +505,7 @@ private fun MainScreen(
                 Box(Modifier.padding(horizontal = 12.dp).width(1.dp).height(16.dp).background(P.line))
                 Text("${list.size}", color = P.dim, fontSize = 13.sp)
                 Spacer(Modifier.weight(1f))
+                IcBtn(BoltIcon, P.amber, 24) { connectBest(list) }
                 Box {
                     IcBtn(Icons.Default.Add, P.txt, 24) { plusMenu = true }
                     DropdownMenu(expanded = plusMenu, onDismissRequest = { plusMenu = false }) {
@@ -461,6 +513,8 @@ private fun MainScreen(
                             plusMenu = false
                             task { val n = Repo.importText(clip.getText()?.text ?: ""); L("$n سرور اضافه شد", "$n servers added") }
                         })
+                        DropdownMenuItem(text = { Text(L("اسکن QR با دوربین", "Scan QR with camera")) }, onClick = { plusMenu = false; scanner = true })
+                        DropdownMenuItem(text = { Text(L("QR از گالری", "QR code from gallery")) }, onClick = { plusMenu = false; pickImage.launch("image/*") })
                         DropdownMenuItem(text = { Text(L("افزودن سابسکریپشن", "Add subscription")) }, onClick = { plusMenu = false; onAddSub() })
                     }
                 }
@@ -502,7 +556,12 @@ private fun MainScreen(
                 }
             }
 
-            curSub?.let { sub -> SubCard(sub, onUpdate = { task { val n = Repo.updateSub(sub); L("$n سرور بروز شد", "$n servers updated") } }, onInfo = { subInfo = sub }) }
+            if (groups.size > 1) Box(Modifier.fillMaxWidth().height(1.dp).background(BlueLine))
+
+            curSub?.let { sub ->
+                SubCard(sub, onUpdate = { task { val n = Repo.updateSub(sub); L("$n سرور بروز شد", "$n servers updated") } },
+                    onInfo = { subInfo = sub }, onBest = { connectBest(list) })
+            }
 
             if (list.isEmpty()) {
                 Text(L("هنوز سروری نداری. لینک کانفیگ یا سابسکریپشن رو کپی کن و از منوی + وارد کن.",
@@ -515,7 +574,8 @@ private fun MainScreen(
                         Row(Modifier.fillMaxWidth().animateItem()) {
                             r.forEach { n ->
                                 Box(Modifier.weight(1f)) {
-                                    LocationRow(n, n.id == Repo.selectedId, task, a, onEdit = { editing = n }, onDelete = {
+                                    LocationRow(n, n.id == Repo.selectedId, task, a, onEdit = { editing = n },
+                                        onQr = { qrShow = (stripFlags(n.name).ifEmpty { n.host }) to n.toLink() }, onDelete = {
                                         if (Repo.settings.confirmDelete) deleting = n else Repo.removeServer(n)
                                     })
                                 }
@@ -547,22 +607,57 @@ private fun MainScreen(
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
         val left = if (sub.total >= 0 && sub.used >= 0) fmtBytes((sub.total - sub.used).coerceAtLeast(0)) else "—"
         val days = if (sub.expire > 0) ((sub.expire * 1000 - System.currentTimeMillis()) / 86_400_000).toString() else "∞"
-        MessageDialog(sub.title.ifEmpty { sub.name },
+        SubInfoDialog(
+            sub.title.ifEmpty { sub.name },
             "${L("مصرف", "Used")}: ${fmtBytes(sub.used)}\n${L("حجم کل", "Total")}: ${fmtBytes(sub.total)}\n${L("باقی‌مانده", "Remaining")}: $left\n" +
                 "${L("انقضا", "Expire")}: ${fmtDate(sub.expire)}  ($days ${L("روز", "days")})\n" +
-                "${L("آخرین بروزرسانی", "Last update")}: ${if (sub.updated > 0) df.format(Date(sub.updated)) else "—"}\n\n${sub.url}") { subInfo = null }
+                "${L("آخرین بروزرسانی", "Last update")}: ${if (sub.updated > 0) df.format(Date(sub.updated)) else "—"}\n\n${sub.url}",
+            onQr = { qrShow = sub.title.ifEmpty { sub.name } to sub.url; subInfo = null },
+            onCopy = { clip.setText(AnnotatedString(sub.url)); Repo.toast(L("کپی شد", "Copied")) },
+            onClose = { subInfo = null },
+        )
     }
+    if (scanner) QrScannerDialog(
+        onResult = { text -> scanner = false; task { val n = Repo.importText(text); L("$n سرور اضافه شد", "$n servers added") } },
+        onGallery = { scanner = false; pickImage.launch("image/*") },
+        onClose = { scanner = false },
+    )
+    qrShow?.let { (title, text) ->
+        QrDialog(title, text, onCopy = { clip.setText(AnnotatedString(text)); Repo.toast(L("کپی شد", "Copied")) }, onClose = { qrShow = null })
+    }
+}
+
+/** Subscription details with a QR code button and a copy-link button. */
+@Composable
+private fun SubInfoDialog(title: String, text: String, onQr: () -> Unit, onCopy: () -> Unit, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = P.panel,
+        title = { Text(title, color = P.txt, fontSize = 17.sp) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(text, color = P.txt, fontSize = 13.sp, style = ltr)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn(L("کد QR", "QR code"), filled = true, onClick = onQr)
+                    Btn(L("کپی لینک", "Copy link"), filled = false, onClick = onCopy)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text(L("بستن", "Close")) } },
+    )
 }
 
 /** Subscription card: name, traffic used / total, expiry date, progress bar, info + update buttons (like v2rayNG). */
 @Composable
-private fun SubCard(sub: Sub, onUpdate: () -> Unit, onInfo: () -> Unit) {
+private fun SubCard(sub: Sub, onUpdate: () -> Unit, onInfo: () -> Unit, onBest: () -> Unit) {
     val expired = sub.expire > 0 && sub.expire * 1000 < System.currentTimeMillis()
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp)).background(P.panel)
         .border(1.dp, P.line, RoundedCornerShape(14.dp)).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(sub.title.ifEmpty { sub.name }, color = P.txt, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            IcBtn(BoltIcon, P.amber, 22, onBest)
             IcBtn(Icons.Default.Info, P.dim, 22, onInfo)
             IcBtn(Icons.Default.Refresh, P.accent, 22, onUpdate)
         }
@@ -581,7 +676,7 @@ private fun SubCard(sub: Sub, onUpdate: () -> Unit, onInfo: () -> Unit) {
 }
 
 @Composable
-private fun LocationRow(n: Node, selected: Boolean, task: (suspend () -> String) -> Unit, a: Actions, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun LocationRow(n: Node, selected: Boolean, task: (suspend () -> String) -> Unit, a: Actions, onEdit: () -> Unit, onQr: () -> Unit, onDelete: () -> Unit) {
     val clip = LocalClipboardManager.current
     var menu by remember { mutableStateOf(false) }
     val delay = Repo.delays[n.id] ?: Repo.pings[n.id]
@@ -616,6 +711,7 @@ private fun LocationRow(n: Node, selected: Boolean, task: (suspend () -> String)
                     DropdownMenuItem(text = { Text(L("کپی لینک", "Share (copy link)")) }, onClick = {
                         menu = false; clip.setText(AnnotatedString(n.toLink())); Repo.toast(L("کپی شد", "Copied"))
                     })
+                    DropdownMenuItem(text = { Text(L("کد QR", "QR code")) }, onClick = { menu = false; onQr() })
                     DropdownMenuItem(text = { Text(L("تست تأخیر واقعی", "Real delay test")) }, onClick = {
                         menu = false; task { val ms = Repo.realDelay(n); Repo.delays[n.id] = ms; if (ms < 0) "timeout" else "$ms ms" }
                     })

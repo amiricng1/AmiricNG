@@ -65,11 +65,11 @@ async function install(url, name, exe) {
     if (!ok) throw new Error('Xray download failed');
   }
 
-  // ---- sing-box: newest stable (GitHub "latest" redirect), then 1.13.x / 1.12.x ----
+  // ---- sing-box: newest stable (GitHub "latest" redirect), then 1.14.x / 1.13.x / 1.12.x ----
   if (!fs.existsSync(path.join(core, 'singbox', 'sing-box.exe'))) {
     let latest = '';
     try { const r = await fetch('https://github.com/SagerNet/sing-box/releases/latest', { headers: H }); const m = /\/tag\/v([\d.]+)$/.exec(r.url); latest = m ? m[1] : ''; } catch (e) { /* ignore */ }
-    const cands = [latest, ...Array.from({ length: 31 }, (_, i) => '1.13.' + (30 - i)), ...Array.from({ length: 31 }, (_, i) => '1.12.' + (30 - i))].filter(Boolean);
+    const cands = [latest, ...Array.from({ length: 31 }, (_, i) => '1.14.' + (30 - i)), ...Array.from({ length: 31 }, (_, i) => '1.13.' + (30 - i)), ...Array.from({ length: 31 }, (_, i) => '1.12.' + (30 - i))].filter(Boolean);
     let ok = false;
     for (const v of cands) {
       try { await install(`https://github.com/SagerNet/sing-box/releases/download/v${v}/sing-box-${v}-windows-amd64.zip`, 'singbox', 'sing-box.exe'); console.log('sing-box ok:', v); ok = true; break; } catch (e) { /* try older */ }

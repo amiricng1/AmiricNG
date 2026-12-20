@@ -9,7 +9,7 @@ val abis = ((project.findProperty("abis") as String?) ?: "arm64-v8a,armeabi-v7a"
 // Release signing comes from env vars (set by CI). Without them the release build is signed with the debug key.
 val ksPath: String? = System.getenv("KEYSTORE_PATH")
 // versionCode = (major*10000 + minor*100 + patch) * 1000 + run number: a newer VERSION always has a higher code than any older build,
-// so Android can never refuse an update as a "downgrade". (1.2.1 -> 10201000+)
+// so Android can never refuse an update as a "downgrade". (1.2.3 -> 10203000+)
 val verParts = rootProject.file("VERSION").readText().trim().split(".").map { it.toIntOrNull() ?: 0 }
 val verCode = ((verParts.getOrElse(0) { 0 } * 10000 + verParts.getOrElse(1) { 0 } * 100 + verParts.getOrElse(2) { 0 }) * 1000) +
     ((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() % 1000)
@@ -62,6 +62,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true   // ZXing 3.5 uses a few Java 8 APIs that Android 5-6 lack
     }
     kotlinOptions { jvmTarget = "17" }
     lint {
@@ -86,4 +87,10 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
     implementation("com.google.code.gson:gson:2.12.1")
+    // QR codes: ZXing (pure Java, no Google Play services needed) for encoding / decoding, CameraX for the live scanner
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 }

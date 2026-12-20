@@ -28,7 +28,7 @@ const P = {
   build: 'M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1.1.1-1.4z',
   lock: 'M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z',
   share: 'M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z',
-  stop: 'M6 6h12v12H6z',
+  stop: 'M6 6h12v12H6z', bolt: 'M13 2L4 14h6l-1 8 9-12h-6z',
   gear: 'M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z',
 };
 const svg = (k) => `<svg class="ic" viewBox="0 0 24 24"><path d="${P[k]}"/></svg>`;
@@ -98,13 +98,12 @@ function renderHeader() {
   const s = db.state, node = sel();
   $('#hd').className = s === 'on' ? 'on' : s === 'connecting' ? 'busy' : '';
   $('#pill').textContent = s === 'on' ? 'ON' : s === 'connecting' ? '···' : 'OFF';
-  $('#proto').textContent = node ? `${node.proto.toUpperCase()} ${node.port}` : '—';
-  $('#loc').textContent = node ? stripFlags(node.name) || node.host : L('یک سرور انتخاب کن', 'Select a location');
-  // clean flag in the middle of the header (exit country when connected, otherwise the selected server's flag)
+  $('#loc').textContent = node ? node.host : L('یک سرور انتخاب کن', 'Select a location');
+  // the flag is the background of the whole header (exit country when connected, otherwise the selected server's flag)
   const cc = s === 'on' && exit.cc ? exit.cc.toLowerCase() : node ? flagCode(leadingFlag(node.name)) : '';
-  const fb = $('#flagbox'); const cur = fb.firstChild && fb.firstChild.getAttribute('src');
-  const want = cc ? `flags/${cc}.webp` : '../assets/logo.png';
-  if (cur !== want) { fb.innerHTML = ''; fb.append(cc ? flagImg(cc) : el('img', { src: '../assets/logo.png', class: 'logo-ph', alt: '' })); }
+  const bg = $('#hbg'); const want = cc ? `url("flags/${cc}.webp")` : '';
+  if (bg.dataset.v !== want) { bg.dataset.v = want; bg.style.backgroundImage = want; }
+  bg.hidden = !cc;
   $('#extra').hidden = collapsed;
   const c = $('#cores'); c.innerHTML = '';
   [['xray', 'Xray'], ['singbox', 'sing-box']].forEach(([id, label]) => c.append(el('button', {
@@ -131,8 +130,14 @@ function renderStats() {
   const s = db.state; const t = s === 'on' ? Math.max(0, Math.floor((Date.now() - since) / 1000)) : 0;
   const tm = t >= 3600 ? `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}` : `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
   $('#stats').textContent = s === 'on' ? `${db.engine === 'singbox' ? `↓ ${fmtSpeed(speed.down)}  ↑ ${fmtSpeed(speed.up)}  ` : ''}${tm}` : s === 'connecting' ? note || L('در حال اتصال...', 'Connecting...') : '';
-  const lv = $('#live'); lv.textContent = s === 'on' ? (live >= 0 ? live + ' ms' : 'ping —') : ''; lv.style.color = live >= 0 && live <= 300 ? 'var(--green)' : 'var(--amber)';
-  lv.style.cursor = 'pointer'; lv.title = L('تست دوباره', 'Test again'); lv.onclick = () => refreshLive();
+  // ping right under the server address: live while connected, otherwise the last test result of the selected server
+  const node = sel(); const pg = $('#ping'); let ms = null;
+  if (s === 'on') ms = live >= 0 ? live : null; else if (node) { const d = delays[node.id] ?? pings[node.id]; ms = d === undefined ? null : d; }
+  let txt = '', col = 'var(--dim)';
+  if (s === 'on' && ms == null) { txt = 'ping —'; col = 'var(--amber)'; }
+  else if (ms != null) { txt = ms === -3 ? 'UDP' : ms < 0 ? 'timeout' : ms + ' ms'; col = ms === -3 ? 'var(--dim)' : ms < 0 || ms > 800 ? 'var(--red)' : ms > 300 ? 'var(--amber)' : 'var(--green)'; }
+  pg.textContent = txt; pg.style.color = col; pg.style.cursor = s === 'on' ? 'pointer' : 'default';
+  pg.title = s === 'on' ? L('تست دوباره', 'Test again') : ''; pg.onclick = () => { if (db.state === 'on') refreshLive(); };
 }
 setInterval(() => { if (db.state === 'on') renderStats(); }, 1000);
 
@@ -153,13 +158,15 @@ function renderList() {
   const counts = {}; db.servers.forEach((n) => { counts[n.sub] = (counts[n.sub] || 0) + 1; });
   const groups = [['__all', L('همه', 'All'), db.servers.length], ...db.subs.map((s) => [s.id, s.title || s.name, counts[s.id] || 0])]; if (counts['']) groups.push(['', L('دستی', 'Manual'), counts['']]);
   if (!groups.some((g) => g[0] === group)) group = '__all';
-  const chips = $('#chips'); chips.innerHTML = '';
+  const chips = $('#chips'); const keepX = chips.scrollLeft; chips.innerHTML = '';
   if (groups.length > 2 || (groups.length === 2 && db.subs.length)) groups.forEach(([id, name, n]) => chips.append(el('div', { class: 'chip' + (id === group ? ' on' : ''), onclick: () => { group = id; renderList(); } }, name, el('b', {}, n))));
+  chips.scrollLeft = keepX;
   const sc = $('#subcard'); sc.innerHTML = '';
   const sub = db.subs.find((s) => s.id === group);
   if (sub) {
     const exp = sub.expire > 0 && sub.expire * 1000 < Date.now();
     const card = el('div', { class: 'sc' }, el('div', { class: 't' }, el('b', {}, sub.title || sub.name),
+      Object.assign(ibtn('bolt', 'best', L('اتصال به بهترین سرور', 'Connect to the best server')), { onclick: () => connectBest(sortedFiltered()) }),
       Object.assign(ibtn('info'), { onclick: () => subInfo(sub) }), Object.assign(ibtn('refresh'), { onclick: () => task(async () => { const n = await A('update-sub', sub.id); await refreshDb(); render(); return L(`${n} سرور بروز شد`, `${n} servers updated`); }), style: 'color:var(--accent)' })),
       el('div', { class: 'u' }, el('span', {}, sub.total >= 0 ? `${fmtBytes(sub.used)} / ${fmtBytes(sub.total)}` : L('حجم نامشخص', 'Traffic unknown')), el('span', { style: exp ? 'color:var(--red)' : '' }, fmtDate(sub.expire))));
     if (sub.total > 0 && sub.used >= 0) card.append(el('div', { class: 'bar' }, el('i', { style: `width:${Math.min(100, sub.used / sub.total * 100)}%` })));
@@ -179,23 +186,124 @@ function renderList() {
       d != null ? el('span', { class: 'dly ' + col }, d === -3 ? 'UDP' : d < 0 ? 'timeout' : d + ' ms') : null, signal(d), more));
   });
 }
+function closeDlg() { $('#dlg').hidden = true; $('#d-no').hidden = false; $('#d-ok').onclick = $('#d-no').onclick = null; }
 function subInfo(s) {
   const left = s.total >= 0 && s.used >= 0 ? fmtBytes(Math.max(0, s.total - s.used)) : '—';
   const days = s.expire > 0 ? Math.floor((s.expire * 1000 - Date.now()) / 864e5) : '∞';
-  message(s.title || s.name, `${L('مصرف', 'Used')}: ${fmtBytes(s.used)}\n${L('حجم کل', 'Total')}: ${fmtBytes(s.total)}\n${L('باقی‌مانده', 'Remaining')}: ${left}\n${L('انقضا', 'Expire')}: ${fmtDate(s.expire)} (${days} ${L('روز', 'days')})\n${L('آخرین بروزرسانی', 'Last update')}: ${s.updated ? new Date(s.updated).toLocaleString() : '—'}\n\n${s.url}`);
+  const name = s.title || s.name;
+  $('#dt').textContent = name; const f = $('#df'); f.innerHTML = '';
+  f.append(el('pre', {}, `${L('مصرف', 'Used')}: ${fmtBytes(s.used)}\n${L('حجم کل', 'Total')}: ${fmtBytes(s.total)}\n${L('باقی‌مانده', 'Remaining')}: ${left}\n${L('انقضا', 'Expire')}: ${fmtDate(s.expire)} (${days} ${L('روز', 'days')})\n${L('آخرین بروزرسانی', 'Last update')}: ${s.updated ? new Date(s.updated).toLocaleString() : '—'}\n\n${s.url}`),
+    el('div', { class: 'bar-btns', style: 'padding:8px 0 0' },
+      el('button', { class: 'btn', onclick: () => { closeDlg(); showQr(name, s.url); } }, L('کد QR', 'QR code')),
+      el('button', { class: 'btn ghost', onclick: () => A('copy', s.url).then(() => toast(L('کپی شد', 'Copied'))) }, L('کپی لینک', 'Copy link'))));
+  $('#d-no').textContent = ''; $('#d-no').hidden = true; $('#d-ok').textContent = L('بستن', 'Close'); $('#dlg').hidden = false;
+  $('#d-ok').onclick = closeDlg;
 }
+// QR code of a server link / subscription URL
+async function showQr(title, text) {
+  let svgText;
+  try { svgText = await A('qr-make', text); } catch (e) { toast(e.message, true); return; }
+  $('#dt').textContent = title; const f = $('#df'); f.innerHTML = '';
+  f.append(el('div', { class: 'qrbox' }, el('img', { src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText), alt: 'QR', draggable: 'false' })),
+    el('small', { class: 'qrtxt' }, text.length > 110 ? text.slice(0, 110) + '…' : text));
+  $('#d-no').hidden = false; $('#d-no').textContent = L('کپی لینک', 'Copy link'); $('#d-ok').textContent = L('بستن', 'Close'); $('#dlg').hidden = false;
+  $('#d-ok').onclick = closeDlg;
+  $('#d-no').onclick = () => A('copy', text).then(() => toast(L('کپی شد', 'Copied')));
+}
+
+// ---------- reading QR codes: camera, picture file, picture in the clipboard ----------
+const needJsQR = () => { if (typeof jsQR === 'undefined') throw new Error(L('کتابخانه‌ی خواندن QR همراه این نسخه نیست.', 'The QR reader library is missing from this build.')); };
+function decodePicture(src, w, h) {                 // tries a few sizes: huge screenshots and tiny codes both work
+  needJsQR();
+  const c = document.createElement('canvas'); const x = c.getContext('2d', { willReadFrequently: true }); let last = 0;
+  for (const side of [1600, 1000, 600]) {
+    const f = Math.min(1, side / Math.max(w, h)); if (f === last) continue; last = f;
+    c.width = Math.max(1, Math.round(w * f)); c.height = Math.max(1, Math.round(h * f));
+    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(src, 0, 0, c.width, c.height);
+    const d = x.getImageData(0, 0, c.width, c.height);
+    const r = jsQR(d.data, c.width, c.height, { inversionAttempts: 'attemptBoth' });
+    if (r && r.data) return r.data;
+  }
+  return '';
+}
+const decodeB64 = ({ mime, b64 }) => new Promise((res, rej) => {
+  const im = new Image();
+  im.onload = () => { try { res(decodePicture(im, im.naturalWidth, im.naturalHeight)); } catch (e) { rej(e); } };
+  im.onerror = () => rej(new Error(L('عکس باز نشد.', 'Could not open this picture.')));
+  im.src = `data:${mime};base64,${b64}`;
+});
+const importQrText = (text) => task(async () => { const n = await A('import', text); await refreshDb(); render(); return L(`${n} سرور اضافه شد`, `${n} servers added`); });
+function scanPicture(fromClipboard) {
+  return task(async () => {
+    const r = await A(fromClipboard ? 'qr-clipboard-image' : 'qr-pick-image');
+    if (!r) return;                                   // dialog cancelled
+    const text = await decodeB64(r);
+    if (!text) throw new Error(L('توی عکس QR کدی پیدا نشد.', 'No QR code found in the picture.'));
+    const n = await A('import', text); await refreshDb(); render();
+    return L(`${n} سرور اضافه شد`, `${n} servers added`);
+  });
+}
+async function scanCamera() {
+  try { needJsQR(); } catch (e) { return toast(e.message, true); }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast(L('دوربین در دسترس نیست.', 'No camera available.'), true);
+  const wrap = $('#scan'), v = $('#scanv'); let stream = null, stop = false;
+  const close = () => { stop = true; if (stream) stream.getTracks().forEach((t) => t.stop()); v.srcObject = null; wrap.hidden = true; };
+  $('#scanhint').textContent = L('QR کد رو جلوی دوربین بگیر', 'Show a QR code to the camera');
+  $('#scan-img').textContent = L('عکس', 'Picture'); $('#scan-x').textContent = L('بستن', 'Close');
+  $('#scan-x').onclick = close; $('#scan-img').onclick = () => { close(); scanPicture(false); };
+  wrap.hidden = false;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); }
+  catch (e) { close(); return toast(L('دوربین پیدا نشد یا اجازه داده نشد. از «عکس» استفاده کن.', 'No camera found, or access was denied. Use "Picture" instead.'), true); }
+  if (stop) { stream.getTracks().forEach((t) => t.stop()); return; }
+  v.srcObject = stream; try { await v.play(); } catch (e) { /* ignore */ }
+  const c = document.createElement('canvas'), x = c.getContext('2d', { willReadFrequently: true }); let n = 0;
+  const tick = () => {
+    if (stop) return;
+    if (v.videoWidth) {
+      const f = Math.min(1, 1100 / v.videoWidth); c.width = Math.round(v.videoWidth * f); c.height = Math.round(v.videoHeight * f);
+      x.drawImage(v, 0, 0, c.width, c.height);
+      const d = x.getImageData(0, 0, c.width, c.height);
+      const r = jsQR(d.data, c.width, c.height, { inversionAttempts: ++n % 4 === 0 ? 'attemptBoth' : 'dontInvert' });
+      if (r && r.data) { close(); importQrText(r.data); return; }
+    }
+    setTimeout(tick, 90);
+  };
+  tick();
+}
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#scan').hidden) $('#scan-x').click(); });
+
+// ---------- connect to the fastest server of the current tab ----------
+function connectBest(list) {
+  if (!list.length) return toast(L('سروری برای تست نیست.', 'No servers to test.'), true);
+  return task(async () => {
+    toast(L('در حال پیدا کردن بهترین سرور...', 'Finding the best server...'));
+    const ids = list.map((n) => n.id); const wait = () => new Promise((r) => setTimeout(r, 80));
+    ids.forEach((id) => { delete pings[id]; delete delays[id]; }); renderList();
+    await A('real-delay', ids); await wait();
+    const pickLowest = (map) => list.filter((n) => map[n.id] != null && map[n.id] >= 0).sort((a, b) => map[a.id] - map[b.id])[0];
+    let best = pickLowest(delays), ms = best && delays[best.id];
+    if (!best) { await A('ping', ids); await wait(); best = pickLowest(pings); ms = best && pings[best.id]; }
+    if (!best) throw new Error(L('هیچ سروری جواب نداد.', 'No server responded.'));
+    db.selected = best.id; await A('select', best.id); renderHeader(); renderList();
+    await A('connect');
+    const nm = stripFlags(best.name) || best.host;
+    return L(`بهترین سرور: ${nm} (${ms} ms)`, `Best server: ${nm} (${ms} ms)`);
+  });
+}
+
 function nodeMenu(n, x, y) {
   showMenu(x, y, [
     { t: L('ویرایش', 'Edit'), f: async () => { const d = await A('node', n.id); const v = await ask(L('ویرایش سرور', 'Edit server'), [{ label: L('نام', 'Name'), value: d.name }, { label: 'Address', value: d.host }, { label: 'Port', value: String(d.port) }, { label: 'UUID / password', value: d.secret }, { label: 'SNI', value: d.sni }, { label: 'Path', value: d.path }, { label: 'Host header', value: d.hostHeader }]); if (v) { await A('edit-node', n.id, { name: v[0], host: v[1], port: v[2], secret: v[3], sni: v[4], path: v[5], hostHeader: v[6] }); await refreshDb(); render(); } } },
     { t: n.fav ? L('حذف از موردعلاقه', 'Remove favourite') : L('افزودن به موردعلاقه', 'Add to favourites'), f: async () => { await A('fav', n.id); await refreshDb(); render(); } },
     { t: L('کپی لینک', 'Copy link'), f: async () => { await A('copy', await A('link', n.id)); toast(L('کپی شد', 'Copied')); } },
+    { t: L('کد QR', 'QR code'), f: async () => { const l = await A('link', n.id); if (!l) return toast(L('لینک این سرور در دسترس نیست (ویرایش شده).', 'The link of this server is not available (it was edited).'), true); showQr(stripFlags(n.name) || n.host, l); } },
     { t: L('تست تأخیر واقعی', 'Real delay test'), f: () => { delete delays[n.id]; renderList(); A('real-delay', [n.id], true).catch((x) => toast(x.message, true)); } },
     { t: L('حذف', 'Delete'), f: async () => { if (!(await confirmBox(L('این سرور حذف بشه؟', 'Delete this server?')))) return; await A('remove', n.id); await refreshDb(); render(); } },
   ]);
 }
 
 // ---------- header buttons ----------
-$('#b-menu').innerHTML = svg('menu'); $('#b-add').innerHTML = svg('add'); $('#b-more').innerHTML = svg('more'); $('#b-ir-info').innerHTML = svg('info'); $('#b-back').innerHTML = svg('back');
+$('#b-menu').innerHTML = svg('menu'); $('#b-add').innerHTML = svg('add'); $('#b-best').innerHTML = svg('bolt'); $('#b-best').title = L('اتصال به بهترین سرور', 'Connect to the best server'); $('#b-best').addEventListener('click', () => connectBest(sortedFiltered())); $('#b-more').innerHTML = svg('more'); $('#b-ir-info').innerHTML = svg('info'); $('#b-back').innerHTML = svg('back');
 $('#b-add').dataset.menu = $('#b-more').dataset.menu = '1';
 document.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', () => A('win', b.dataset.w)));
 $('#power').addEventListener('click', () => task(() => (db.state === 'off' ? A('connect') : A('disconnect'))));
@@ -204,6 +312,9 @@ $('#b-ir-info').addEventListener('click', () => message(L('عبور ایران',
 $('#q').addEventListener('input', (e) => { q = e.target.value.toLowerCase(); renderList(); });
 $('#b-add').addEventListener('click', (e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(r.left - 150, r.bottom, [
   { t: L('وارد کردن از کلیپ‌بورد', 'Import from clipboard'), f: () => task(async () => { const n = await A('import', await A('clip')); await refreshDb(); render(); return L(`${n} سرور اضافه شد`, `${n} servers added`); }) },
+  { t: L('اسکن QR با دوربین', 'Scan QR with camera'), f: scanCamera },
+  { t: L('QR از روی عکس (فایل)', 'QR from a picture (file)'), f: () => scanPicture(false) },
+  { t: L('QR از عکس کلیپ‌بورد', 'QR from clipboard picture'), f: () => scanPicture(true) },
   { t: L('افزودن سابسکریپشن', 'Add subscription'), f: addSub },
 ]); });
 $('#b-more').addEventListener('click', (e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(r.left - 150, r.bottom, [
@@ -345,6 +456,16 @@ $('#b-back').addEventListener('click', async () => {
   else { await refreshDb(); render(); }
 });
 
+// ---------- subscription chips: scroll like on a phone (mouse wheel and drag, no scrollbar) ----------
+(function chipsScroll() {
+  const c = $('#chips'); let down = false, moved = false, sx = 0, sl = 0;
+  c.addEventListener('wheel', (e) => { if (c.scrollWidth <= c.clientWidth) return; e.preventDefault(); c.scrollBy({ left: e.deltaY + e.deltaX, behavior: 'smooth' }); }, { passive: false });
+  c.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; down = true; moved = false; sx = e.clientX; sl = c.scrollLeft; });
+  window.addEventListener('pointermove', (e) => { if (!down) return; const dx = e.clientX - sx; if (Math.abs(dx) > 5) moved = true; if (moved) c.scrollLeft = sl - dx; });
+  window.addEventListener('pointerup', () => { down = false; });
+  c.addEventListener('click', (e) => { if (moved) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);
+})();
+
 // ---------- live data ----------
 async function refreshExit() { for (let i = 0; i < 3 && db.state === 'on'; i++) { try { const r = await A('exit-info'); if (r && r.ip) { exit = r; renderHeader(); return; } } catch (e) { /* retry */ } await new Promise((r) => setTimeout(r, 2000)); } }
 async function refreshLive() { if (db.state !== 'on') return; try { live = await A('live-delay'); } catch (e) { live = -1; } renderStats(); }
@@ -357,7 +478,7 @@ window.api.on('state', async (d) => {
 });
 window.api.on('traffic', (d) => { speed = { down: d.down || 0, up: d.up || 0 }; renderStats(); });
 let rq = 0;
-const scheduleList = () => { if (!rq) rq = requestAnimationFrame(() => { rq = 0; renderList(); }); };   // many results per second -> one redraw per frame
+const scheduleList = () => { if (!rq) rq = requestAnimationFrame(() => { rq = 0; renderList(); renderStats(); }); };   // many results per second -> one redraw per frame
 window.api.on('ping-result', ({ id, ms }) => { pings[id] = ms; scheduleList(); });
 window.api.on('delay-result', ({ id, ms }) => { delays[id] = ms; scheduleList(); });
 window.api.on('log', (l) => { logs.push(l); if (logs.length > 900) logs.splice(0, 150); const p = $('#logpre'); if (p && page === 'logs') { const stick = p.scrollTop + p.clientHeight >= p.scrollHeight - 30; p.textContent += l + '\n'; if (stick) p.scrollTop = p.scrollHeight; } });

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, clipboard, dialog, shell, net: enet } = require('electron');
+const { app, BrowserWindow, ipcMain, clipboard, dialog, shell, session, net: enet } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -444,7 +444,7 @@ async function updateCores() {
   log('updating sing-box...');
   const rr = await enet.fetch('https://github.com/SagerNet/sing-box/releases/latest');
   const m = /\/tag\/v([\d.]+)$/.exec(rr.url);
-  const cands = [m && m[1], ...Array.from({ length: 31 }, (_, i) => '1.13.' + (30 - i)), ...Array.from({ length: 31 }, (_, i) => '1.12.' + (30 - i))].filter(Boolean);
+  const cands = [m && m[1], ...Array.from({ length: 31 }, (_, i) => '1.14.' + (30 - i)), ...Array.from({ length: 31 }, (_, i) => '1.13.' + (30 - i)), ...Array.from({ length: 31 }, (_, i) => '1.12.' + (30 - i))].filter(Boolean);
   for (const v of cands) {
     const url = `https://github.com/SagerNet/sing-box/releases/download/v${v}/sing-box-${v}-windows-amd64.zip`;
     try { await installZip(url, 'singbox', 'sing-box.exe'); log('sing-box ' + v + ' installed'); return true; } catch (e) { /* try older */ }
@@ -611,6 +611,30 @@ h('install-update', async (u) => {
   setTimeout(() => app.quit(), 800);
   return 'installing';
 });
+// ---------- QR codes ----------
+// Making a QR is done here (the `qrcode` package); reading one is done in the window (jsQR), because the camera lives there.
+const IMG_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.bmp': 'image/bmp' };
+h('qr-make', async (text) => {
+  text = String(text || '');
+  if (!text) throw new Error('Nothing to encode.');
+  let QRCode;
+  try { QRCode = require('qrcode'); } catch (e) { throw new Error('QR support is missing from this build.'); }
+  try {
+    return await QRCode.toString(text, { type: 'svg', margin: 2, errorCorrectionLevel: text.length > 700 ? 'L' : 'M', color: { dark: '#000000', light: '#ffffff' } });
+  } catch (e) { throw new Error('This link is too long for a QR code.'); }
+});
+h('qr-pick-image', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }] });
+  if (r.canceled || !r.filePaths[0]) return null;
+  const f = r.filePaths[0];
+  if (fs.statSync(f).size > 25 * 1024 * 1024) throw new Error('The picture is too large.');
+  return { mime: IMG_MIME[path.extname(f).toLowerCase()] || 'image/png', b64: fs.readFileSync(f).toString('base64') };
+});
+h('qr-clipboard-image', () => {
+  const img = clipboard.readImage();
+  if (img.isEmpty()) throw new Error('There is no picture in the clipboard (copy a screenshot of the QR code first).');
+  return { mime: 'image/png', b64: img.toPNG().toString('base64') };
+});
 h('win', (a) => { if (a === 'min') win.minimize(); else app.quit(); });
 
 // ---------- lifecycle ----------
@@ -626,6 +650,9 @@ function createWindow() {
 }
 app.whenReady().then(async () => {
   fs.mkdirSync(userDir, { recursive: true });
+  // the window may use the camera (QR scanner) and nothing else
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media'));
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media');
   if (fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
   createWindow();
 });

@@ -90,6 +90,9 @@ val LightPal = Pal(
 
 val LocalPal = staticCompositionLocalOf { DarkPal }
 
+/** Thin line (a little lighter than the navy background) under the subscription chips. */
+val BlueLine = Color(0xFF2A4C84)
+
 val P: Pal
     @Composable
     @ReadOnlyComposable
@@ -356,7 +359,7 @@ fun flagCode(emoji: String): String {
 }
 
 @Composable
-fun FlagImage(cc: String, modifier: Modifier = Modifier) {
+fun FlagImage(cc: String, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Fit) {
     val ctx = LocalContext.current
     val key = cc.lowercase()
     val bmp = remember(key) {
@@ -364,7 +367,7 @@ fun FlagImage(cc: String, modifier: Modifier = Modifier) {
             ctx.assets.open("flags/$key.webp").use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
         }.getOrNull()?.also { flagCache[key] = it }
     }
-    if (bmp != null) Image(bitmap = bmp, contentDescription = null, modifier = modifier, contentScale = ContentScale.Fit)
+    if (bmp != null) Image(bitmap = bmp, contentDescription = null, modifier = modifier, contentScale = contentScale)
 }
 
 /** Regular octagon with a vertex on top - the shape of the logo. */
