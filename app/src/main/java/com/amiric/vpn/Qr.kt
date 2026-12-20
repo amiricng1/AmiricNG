@@ -97,7 +97,7 @@ object QrCodec {
     fun encode(text: String, targetPx: Int = 720): Bitmap {
         val hints = HashMap<EncodeHintType, Any>()
         hints[EncodeHintType.MARGIN] = 2
-        hints[EncodeHintType.ERROR_CORRECTION_LEVEL] = if (text.length > 700) ErrorCorrectionLevel.L else ErrorCorrectionLevel.M
+        hints[EncodeHintType.ERROR_CORRECTION] = if (text.length > 700) ErrorCorrectionLevel.L else ErrorCorrectionLevel.M
         // plain ASCII links (almost all of them) need no charset marker; names with Persian letters / emoji do
         if (text.any { it.code > 127 }) hints[EncodeHintType.CHARACTER_SET] = "UTF-8"
         val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, hints)
