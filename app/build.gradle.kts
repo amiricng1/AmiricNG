@@ -8,10 +8,10 @@ plugins {
 val abis = ((project.findProperty("abis") as String?) ?: "arm64-v8a,armeabi-v7a").split(",")
 // Release signing comes from env vars (set by CI). Without them the release build is signed with the debug key.
 val ksPath: String? = System.getenv("KEYSTORE_PATH")
-// versionCode = (major*10000 + minor*100 + patch) * 1000 + run number: a newer VERSION always has a higher code than any older build,
-// so Android can never refuse an update as a "downgrade". (1.2.3 -> 10203000+)
+// versionCode = ((major*10000 + minor*100 + patch) * 10 + 4th number) * 1000 + run number: a newer VERSION always has a higher code than any older build,
+// so Android can never refuse an update as a "downgrade". (1.2.3.1 -> 102031000+)
 val verParts = rootProject.file("VERSION").readText().trim().split(".").map { it.toIntOrNull() ?: 0 }
-val verCode = ((verParts.getOrElse(0) { 0 } * 10000 + verParts.getOrElse(1) { 0 } * 100 + verParts.getOrElse(2) { 0 }) * 1000) +
+val verCode = (((verParts.getOrElse(0) { 0 } * 10000 + verParts.getOrElse(1) { 0 } * 100 + verParts.getOrElse(2) { 0 }) * 10 + verParts.getOrElse(3) { 0 }.coerceIn(0, 9)) * 1000) +
     ((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() % 1000)
 // -Psplit=true  ->  one APK per CPU (arm64-v8a, armeabi-v7a) + one universal APK
 val splitAbi = project.hasProperty("split")

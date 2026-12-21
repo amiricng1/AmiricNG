@@ -451,13 +451,13 @@ private fun MainScreen(
                                     Ic(Icons.Default.KeyboardArrowRight, 22, Color.White.copy(alpha = 0.7f))
                                 }
                             }
-                            // big location name: first word bold, the rest light
-                            val nm = node?.host ?: L("یک سرور انتخاب کن", "Select a location")
+                            // big title: the config's own name (flags / emoji removed)
+                            val nm = node?.let { stripFlags(it.name).ifEmpty { it.host } } ?: L("یک سرور انتخاب کن", "Select a location")
                             val titleSp = when { nm.length <= 14 -> 34; nm.length <= 20 -> 28; nm.length <= 28 -> 22; else -> 18 }
                             Text(
                                 nm,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White, fontSize = titleSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = hostStyle,
+                                color = Color.White, fontSize = titleSp.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, style = shadowStyle,
                                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp),
                             )
                             // core switch (small pills) + Iran bypass, and time / traffic while connected
@@ -493,13 +493,16 @@ private fun MainScreen(
                     }
 
                     // ---------- address row: ping (tap = test again) | server address ----------
+                    val addr = node?.host ?: ""
+                    val addrSp = when { addr.length <= 15 -> 20; addr.length <= 19 -> 18; addr.length <= 24 -> 16; else -> 14 }
                     Row(Modifier.fillMaxWidth().background(infoBg).padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { testSelected() }.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Signal(ping)
-                            Text(pingTxt, color = pingCol, fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 10.dp))
+                            Text(pingTxt, color = pingCol, fontSize = addrSp.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 10.dp))
                             Ic(Icons.Default.KeyboardArrowRight, 20, Color.White.copy(alpha = 0.7f))
                         }
-                        Spacer(Modifier.weight(1f))
+                        Text(addr, color = Color.White, fontSize = addrSp.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End, style = ltr, modifier = Modifier.weight(1f).padding(start = 8.dp, end = 4.dp))
                         Box {
                             IcBtn(Icons.Default.MoreVert, Color.White.copy(alpha = 0.7f), 22) { nodeMenu = true }
                             DropdownMenu(expanded = nodeMenu, onDismissRequest = { nodeMenu = false }) {

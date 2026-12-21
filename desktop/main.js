@@ -549,7 +549,8 @@ h('exit-info', async () => {
 });
 h('connect', () => connect(true));
 h('disconnect', () => disconnect(false));
-h('versions', async () => ({ xray: await coreVersion('xray'), singbox: await coreVersion('singbox'), app: app.getVersion() }));
+const appVer = () => app.getVersion().replace(/-(\d+)$/, '.$1');      // package.json keeps 1.2.3-1, the user sees 1.2.3.1
+h('versions', async () => ({ xray: await coreVersion('xray'), singbox: await coreVersion('singbox'), app: appVer() }));
 h('update-cores', updateCores);
 h('backup', async () => {
   const r = await dialog.showSaveDialog(win, { defaultPath: 'amiric-backup.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
@@ -573,7 +574,7 @@ h('check-update', async () => {
   const j = await r.json();
   const version = String(j.tag_name || '').replace(/^v/, '');
   const pick = (re) => ((j.assets || []).find((a) => re.test(a.name)) || {}).browser_download_url || '';
-  return { newer: !!version && isNewer(version, app.getVersion()), version, current: app.getVersion(), url: j.html_url,
+  return { newer: !!version && isNewer(version, appVer()), version, current: appVer(), url: j.html_url,
     setupUrl: pick(/^AmiricNG-Setup-.*\.exe$/), portableUrl: pick(/^AmiricNG-Portable-.*\.exe$/) };
 });
 // Download the new installer, start it and close the app (so Windows can replace the files). Portable build: save the new exe to Downloads.
