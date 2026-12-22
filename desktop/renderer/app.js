@@ -102,8 +102,6 @@ function renderHeader() {
   // big title: the config's own name; the server address sits opposite the ping, same size, shrinking a little for long hosts
   const nm = node ? stripFlags(node.name) || node.host : L('یک سرور انتخاب کن', 'Select a location'); const loc = $('#loc'); loc.textContent = nm;
   loc.style.fontSize = (nm.length <= 14 ? 32 : nm.length <= 20 ? 26 : nm.length <= 28 ? 21 : 17) + 'px';
-  const host = node ? node.host : ''; const hs = (host.length <= 15 ? 20 : host.length <= 19 ? 18 : host.length <= 24 ? 16 : 14) + 'px';
-  $('#host').textContent = host; $('#host').style.fontSize = hs; $('#pingbtn').style.fontSize = hs;
   // the flag is only shown while connecting / connected (exit country when connected, otherwise the selected server's flag)
   const cc = s === 'on' && exit.cc ? exit.cc.toLowerCase() : node ? flagCode(leadingFlag(node.name)) : '';
   const show = s !== 'off' && !!cc; const bg = $('#hbg'); const want = show ? `url("flags/${cc}.webp")` : '';
@@ -125,7 +123,10 @@ function renderHeader() {
 function renderStats() {
   const s = db.state; const t = s === 'on' ? Math.max(0, Math.floor((Date.now() - since) / 1000)) : 0;
   const tm = t >= 3600 ? `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}` : `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
-  $('#stats').textContent = s === 'on' ? `${db.engine === 'singbox' ? `↓ ${fmtSpeed(speed.down)}  ↑ ${fmtSpeed(speed.up)}  ` : ''}${tm}${exit.ip ? '  ·  ' + exit.ip : ''}` : s === 'connecting' ? note || L('در حال اتصال...', 'Connecting...') : '';
+  $('#stats').textContent = s === 'on' ? `${db.engine === 'singbox' ? `↓ ${fmtSpeed(speed.down)}  ↑ ${fmtSpeed(speed.up)}  ` : ''}${tm}` : s === 'connecting' ? note || L('در حال اتصال...', 'Connecting...') : '';
+  // server address opposite the ping: while connected its IP (short and readable), otherwise the host name; same size as the ping
+  const hostTxt = s === 'on' && exit.ip ? exit.ip : sel() ? sel().host : ''; const hs = (hostTxt.length <= 15 ? 20 : hostTxt.length <= 19 ? 18 : hostTxt.length <= 24 ? 16 : 14) + 'px';
+  $('#host').textContent = hostTxt; $('#host').style.fontSize = hs; $('#pingbtn').style.fontSize = hs;
   // ping of the selected server: live while connected, otherwise its last test result
   const node = sel(); const pg = $('#ping'); let ms = null;
   if (s === 'on') ms = live >= 0 ? live : null; else if (node) { const d = delays[node.id] ?? pings[node.id]; ms = d === undefined ? null : d; }

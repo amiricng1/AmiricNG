@@ -482,7 +482,7 @@ private fun MainScreen(
                                         })
                                         IcBtn(Icons.Default.Info, Color.White.copy(alpha = 0.85f), 20) { infoDlg = true }
                                     }
-                                    if (s == VState.ON) Text("↓ ${fmtSpeed(Repo.downBps)}   ↑ ${fmtSpeed(Repo.upBps)}   $time" + (if (Repo.exitIp.isNotEmpty()) "   ·   ${Repo.exitIp}" else ""),
+                                    if (s == VState.ON) Text("↓ ${fmtSpeed(Repo.downBps)}   ↑ ${fmtSpeed(Repo.upBps)}   $time",
                                         color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, style = shadowStyle, modifier = Modifier.padding(top = 2.dp))
                                     else if (s == VState.CONNECTING) Text(Repo.note.ifEmpty { L("در حال اتصال...", "Connecting...") }, color = P.amber, fontSize = 12.sp, style = shadowStyle, modifier = Modifier.padding(top = 2.dp))
                                 }
@@ -493,7 +493,8 @@ private fun MainScreen(
                     }
 
                     // ---------- address row: ping (tap = test again) | server address ----------
-                    val addr = node?.host ?: ""
+                    // while connected: the server's IP address (short and readable); otherwise its host name
+                    val addr = if (s == VState.ON && Repo.exitIp.isNotEmpty()) Repo.exitIp else node?.host ?: ""
                     val addrSp = when { addr.length <= 15 -> 20; addr.length <= 19 -> 18; addr.length <= 24 -> 16; else -> 14 }
                     Row(Modifier.fillMaxWidth().background(infoBg).padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { testSelected() }.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
