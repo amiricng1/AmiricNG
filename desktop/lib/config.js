@@ -7,7 +7,7 @@ const xv = (n, k) => (n.x && n.x[k]) || '';
 const PRIVATE = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16', '100.64.0.0/10'];
 
 const XRAY_PROTO = new Set(['vless', 'vmess', 'trojan', 'ss', 'socks', 'http']);
-const XRAY_NET = new Set(['tcp', 'ws', 'grpc', 'http', 'httpupgrade', 'xhttp', 'kcp']);
+const XRAY_NET = new Set(['tcp', 'ws', 'grpc', 'httpupgrade', 'xhttp', 'kcp']);   // h2 was removed from Xray
 const SB_PROTO = new Set(['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'hysteria2', 'tuic', 'wireguard']);
 const SB_NET = new Set(['tcp', 'ws', 'grpc', 'http', 'httpupgrade']);
 const UDP_PROTOS = new Set(['hysteria2', 'tuic', 'wireguard']);
@@ -137,10 +137,12 @@ function buildSingBox(n, ip, st, rules, port, tun) {
     route.push(r.outbound === 'block' ? { ...m, action: 'reject' } : { ...m, outbound: r.outbound });
   });
   if (st.route === 'bypass_ir') route.push({ domain_suffix: ['ir'], outbound: 'direct' });
+  // hysteria2 / tuic / wireguard are UDP tunnels and carry QUIC well; TCP based protocols don't (slow uploads)
+  if (st.blockQuic !== false && !blacklist && !UDP_PROTOS.has(n.proto)) route.push({ network: 'udp', port: [443], action: 'reject' });
 
   const level = { warning: 'warn', none: 'panic' }[st.logLevel] || st.logLevel;
   const inbounds = [{ type: 'mixed', tag: 'mixed-in', listen: st.allowLan ? '0.0.0.0' : '127.0.0.1', listen_port: port }];
-  if (tun) inbounds.unshift({ type: 'tun', tag: 'tun-in', interface_name: 'AmiricNG', address: st.blockWebrtc !== false ? ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'] : ['172.19.0.1/30'], auto_route: true, strict_route: true, stack: 'mixed', mtu: 1400 });
+  if (tun) inbounds.unshift({ type: 'tun', tag: 'tun-in', interface_name: 'AmiricNG', address: st.blockWebrtc !== false ? ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'] : ['172.19.0.1/30'], auto_route: true, strict_route: true, stack: 'mixed', mtu: 9000 });
   const wgNode = n.proto === 'wireguard';
   return JSON.stringify({
     log: { level, timestamp: true },
@@ -161,8 +163,7 @@ function tlsSettings(n, h, fp) {
   const pin = normPin(xv(n, 'pcs'));
   return {
     serverName: n.sni || h,
-    // a pinned certificate replaces chain validation; allowInsecure is deprecated in Xray, so only send it without a pin
-    allowInsecure: !pin && n.insecure ? true : undefined,
+    // a pinned certificate replaces chain validation; current Xray refuses to start if allowInsecure is present
     alpn: csv(n.alpn), fingerprint: s(fp),
     pinnedPeerCertSha256: s(pin),
     verifyPeerCertByName: s(xv(n, 'vcn')),
@@ -192,12 +193,14 @@ function xStream(n, st) {
 }
 
 function xOutbound(n, ip, st) {
+  // flat "settings" format: current Xray no longer reads the old vnext / servers lists
   let settings;
-  if (n.proto === 'vless') settings = { vnext: [{ address: ip, port: n.port, users: [{ id: n.secret, encryption: xv(n, 'enc') || 'none', flow: s(n.flow) }] }] };
-  else if (n.proto === 'vmess') settings = { vnext: [{ address: ip, port: n.port, users: [{ id: n.secret, alterId: n.aid, security: n.scy }] }] };
-  else if (n.proto === 'trojan') settings = { servers: [{ address: ip, port: n.port, password: n.secret }] };
-  else if (n.proto === 'socks' || n.proto === 'http') settings = { servers: [{ address: ip, port: n.port, users: xv(n, 'user') || n.secret ? [{ user: xv(n, 'user'), pass: n.secret }] : undefined }] };
-  else settings = { servers: [{ address: ip, port: n.port, method: n.method, password: n.secret }] };
+  const server = { address: ip, port: n.port };
+  if (n.proto === 'vless') settings = { ...server, id: n.secret, encryption: xv(n, 'enc') || 'none', flow: s(n.flow) };
+  else if (n.proto === 'vmess') settings = { ...server, id: n.secret, security: n.scy };
+  else if (n.proto === 'trojan') settings = { ...server, password: n.secret };
+  else if (n.proto === 'socks' || n.proto === 'http') settings = { ...server, user: s(xv(n, 'user')), pass: s(n.secret) };
+  else settings = { ...server, method: n.method, password: n.secret };
   const withStream = ['vless', 'vmess', 'trojan'].includes(n.proto);
   return {
     tag: 'proxy', protocol: n.proto === 'ss' ? 'shadowsocks' : n.proto, settings,
@@ -227,6 +230,8 @@ function buildXray(n, ip, st, rules, port, geo) {
   const dnsServers = [];
   if (directDomains.length) dnsServers.push({ address: st.directDns, domains: directDomains, tag: 'dns-direct' });
   dnsServers.push({ address: st.remoteDns, tag: 'dns-remote' });
+  // second resolver for servers that cannot reach 1.1.1.1; a custom DNS is never overridden
+  if (st.remoteDns === 'https://1.1.1.1/dns-query') dnsServers.push({ address: 'https://8.8.8.8/dns-query', tag: 'dns-remote' });
 
   const xr = [];
   if (directDomains.length) xr.push({ type: 'field', inboundTag: ['dns-direct'], outboundTag: 'direct' });
@@ -244,6 +249,7 @@ function buildXray(n, ip, st, rules, port, geo) {
     if (geo) xr.push({ type: 'field', ip: ['geoip:ir'], outboundTag: 'direct' });
   }
   if (blacklist) xr.push({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' });
+  else if (st.blockQuic !== false) xr.push({ type: 'field', network: 'udp', port: '443', outboundTag: 'block' });
 
   const outbounds = [
     xOutbound(n, ip, st),
@@ -258,7 +264,7 @@ function buildXray(n, ip, st, rules, port, geo) {
   return JSON.stringify({
     log: { loglevel: st.logLevel },
     dns: { servers: dnsServers, queryStrategy: 'UseIPv4', hosts: Object.keys(hosts).length ? hosts : undefined },
-    policy: { levels: { 0: { handshake: 4, connIdle: 180, uplinkOnly: 2, downlinkOnly: 5 } } },
+    policy: { levels: { 0: { handshake: 8, connIdle: 300, uplinkOnly: 2, downlinkOnly: 5, bufferSize: 512 } } },
     inbounds: [
       { tag: 'socks-in', listen: st.allowLan ? '0.0.0.0' : '127.0.0.1', port, protocol: 'socks', settings: { udp: true, auth: 'noauth', ip: st.allowLan && st.lanIp ? st.lanIp : '127.0.0.1' }, sniffing: { enabled: st.sniffing !== false, destOverride: ['http', 'tls', 'quic'], routeOnly: false } },
       { tag: 'http-in', listen: st.allowLan ? '0.0.0.0' : '127.0.0.1', port: port + 1, protocol: 'http', settings: { allowTransparent: false }, sniffing: { enabled: st.sniffing !== false, destOverride: ['http', 'tls', 'quic'], routeOnly: false } },

@@ -189,6 +189,8 @@ object SingBoxConfig {
             route += if (r.outbound == "block") m + ("action" to "reject") else m + ("outbound" to r.outbound)
         }
         if (st.routePreset == "bypass_ir") route += obj("domain_suffix" to listOf("ir"), "outbound" to "direct")
+        // hysteria2 / tuic / wireguard are UDP tunnels and carry QUIC well; TCP based protocols don't
+        if (st.blockQuic && !blacklist && n.proto !in Engines.udpProtos) route += obj("network" to "udp", "port" to listOf(443), "action" to "reject")
 
         val level = when (st.logLevel) { "warning" -> "warn"; "none" -> "panic"; else -> st.logLevel }
         val users = if (st.proxyUser.isNotEmpty()) listOf(obj("username" to st.proxyUser, "password" to st.proxyPass)) else null
@@ -222,9 +224,9 @@ object XrayConfig {
             "network" to net,
             "security" to sec,
             "tlsSettings" to if (sec == "tls") {
-                // a pinned certificate replaces chain validation; allowInsecure is deprecated in Xray, so only send it without a pin
+                // a pinned certificate replaces chain validation; current Xray refuses to start if allowInsecure is present
                 val pin = n.xv("pcs").split(',').map { it.replace(":", "").replace(" ", "").lowercase() }.filter { it.isNotEmpty() }.joinToString(",")
-                obj("serverName" to n.sni.ifEmpty { h }, "allowInsecure" to if (pin.isEmpty() && n.insecure) true else null,
+                obj("serverName" to n.sni.ifEmpty { h },
                     "alpn" to csv(n.alpn), "fingerprint" to s(fp),
                     "pinnedPeerCertSha256" to s(pin), "verifyPeerCertByName" to s(n.xv("vcn")), "echConfigList" to s(n.xv("ech")))
             } else null,
@@ -248,15 +250,14 @@ object XrayConfig {
     }
 
     private fun outbound(n: Node, ip: String, st: Settings): Map<String, Any?> {
-        val settings: Map<String, Any?> = when (n.proto) {
-            "vless" -> obj("vnext" to listOf(obj("address" to ip, "port" to n.port,
-                "users" to listOf(obj("id" to n.secret, "encryption" to n.xv("enc").ifEmpty { "none" }, "flow" to s(n.flow))))))
-            "vmess" -> obj("vnext" to listOf(obj("address" to ip, "port" to n.port,
-                "users" to listOf(obj("id" to n.secret, "alterId" to n.aid, "security" to n.scy)))))
-            "trojan" -> obj("servers" to listOf(obj("address" to ip, "port" to n.port, "password" to n.secret)))
-            "socks", "http" -> obj("servers" to listOf(obj("address" to ip, "port" to n.port,
-                "users" to if (n.xv("user").isNotEmpty() || n.secret.isNotEmpty()) listOf(obj("user" to n.xv("user"), "pass" to n.secret)) else null)))
-            else -> obj("servers" to listOf(obj("address" to ip, "port" to n.port, "method" to n.method, "password" to n.secret)))
+        // flat "settings" format: current Xray no longer reads the old vnext / servers lists
+        val server = obj("address" to ip, "port" to n.port)
+        val settings: Map<String, Any?> = server + when (n.proto) {
+            "vless" -> obj("id" to n.secret, "encryption" to n.xv("enc").ifEmpty { "none" }, "flow" to s(n.flow))
+            "vmess" -> obj("id" to n.secret, "security" to n.scy)
+            "trojan" -> obj("password" to n.secret)
+            "socks", "http" -> obj("user" to s(n.xv("user")), "pass" to s(n.secret))
+            else -> obj("method" to n.method, "password" to n.secret)
         }
         val protocol = if (n.proto == "ss") "shadowsocks" else n.proto
         val withStream = n.proto in setOf("vless", "vmess", "trojan")
@@ -293,6 +294,8 @@ object XrayConfig {
         if (fake) dnsServers += "fakedns"
         if (directDomains.isNotEmpty()) dnsServers += obj("address" to st.directDns, "domains" to directDomains, "tag" to "dns-direct")
         dnsServers += obj("address" to st.remoteDns, "tag" to "dns-remote")
+        // second resolver for servers that cannot reach 1.1.1.1 (e.g. Cloudflare workers); a custom DNS is never overridden
+        if (st.remoteDns == "https://1.1.1.1/dns-query") dnsServers += obj("address" to "https://8.8.8.8/dns-query", "tag" to "dns-remote")
 
         val xr = mutableListOf<Any>()
         if (st.localDns) xr += obj("type" to "field", "inboundTag" to listOf("socks-in"), "network" to "udp", "port" to "53", "outboundTag" to "dns-out")
@@ -312,6 +315,8 @@ object XrayConfig {
             if (geo) xr += obj("type" to "field", "ip" to listOf("geoip:ir"), "outboundTag" to "direct")
         }
         if (blacklist) xr += obj("type" to "field", "network" to "tcp,udp", "outboundTag" to "direct")
+        // placed after the direct rules: only QUIC that would go through the server is blocked, apps then upload over TCP
+        else if (st.blockQuic) xr += obj("type" to "field", "network" to "udp", "port" to "443", "outboundTag" to "block")
 
         val dest = mutableListOf("http", "tls", "quic")
         if (fake) dest += "fakedns"
@@ -345,7 +350,9 @@ object XrayConfig {
             "log" to obj("loglevel" to st.logLevel),
             "dns" to obj("servers" to dnsServers, "queryStrategy" to query, "hosts" to hosts.ifEmpty { null }),
             "fakedns" to if (fake) listOf(obj("ipPool" to "198.18.0.0/15", "poolSize" to 65535)) else null,
-            "policy" to obj("levels" to obj("0" to obj("handshake" to 4, "connIdle" to 180, "uplinkOnly" to 2, "downlinkOnly" to 5))),
+            // bufferSize (KB per connection): Xray's own default on phones is 4 KB (arm64) or 0 (arm32), which throttles uploads
+            "policy" to obj("levels" to obj("0" to obj("handshake" to 8, "connIdle" to 300, "uplinkOnly" to 2, "downlinkOnly" to 5,
+                "bufferSize" to if (android.os.Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()) 512 else 128))),
             "inbounds" to inbounds,
             "outbounds" to outbounds,
             "routing" to obj("domainStrategy" to st.domainStrategy, "rules" to xr),
@@ -361,7 +368,7 @@ object Rules {
 /** Which core can run which node; used to pick (or auto-switch) the core. */
 object Engines {
     private val xrayProto = setOf("vless", "vmess", "trojan", "ss", "socks", "http")
-    private val xrayNet = setOf("tcp", "ws", "grpc", "http", "httpupgrade", "xhttp", "kcp")
+    private val xrayNet = setOf("tcp", "ws", "grpc", "httpupgrade", "xhttp", "kcp")   // h2 was removed from Xray
     private val sbProto = setOf("vless", "vmess", "trojan", "ss", "socks", "http", "hysteria2", "tuic", "wireguard")
     private val sbNet = setOf("tcp", "ws", "grpc", "http", "httpupgrade")
     val udpProtos = setOf("hysteria2", "tuic", "wireguard")

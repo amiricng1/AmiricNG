@@ -346,12 +346,14 @@ private fun MainScreen(
         Repo.testJob = scope.launch {
             try {
                 Repo.toast(L("در حال پیدا کردن بهترین سرور...", "Finding the best server..."))
-                val (best, ms) = Repo.findBest(l) ?: error(L("هیچ سروری جواب نداد.", "No server responded."))
+                val found = Repo.findBest(l) ?: error(L("هیچ سروری جواب نداد.", "No server responded."))
+                val best = found.node
                 Repo.selectedId = best.id
                 Repo.save()
                 if (Repo.state == VState.OFF) a.toggle() else a.reconnect()
                 val nm = stripFlags(best.name).ifEmpty { best.host }
-                Repo.toast(L("بهترین سرور: $nm ($ms ms)", "Best server: $nm ($ms ms)"))
+                val kind = if (found.tcpOnly) L("پینگ TCP: ", "TCP ping: ") else ""
+                Repo.toast(L("بهترین سرور: $nm ($kind${found.ms} ms)", "Best server: $nm ($kind${found.ms} ms)"))
             } catch (e: CancellationException) { throw e } catch (e: Exception) { Repo.toast(e.message ?: "error") }
         }
     }

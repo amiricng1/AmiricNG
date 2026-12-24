@@ -44,7 +44,9 @@ data class Settings(
     var ipv6: Boolean = false, var preferIpv6: Boolean = false,
     var localDns: Boolean = true, var fakeDns: Boolean = false,
     var vpnDns: String = "1.1.1.1", var httpProxyInVpn: Boolean = false, var bypassLan: Boolean = true,
-    var vpnAddress: String = "10.10.14", var mtu: Int = 1500,
+    var vpnAddress: String = "10.10.14", var mtu: Int = 8500,
+    var blockQuic: Boolean = true,      // QUIC relayed through a proxy uploads slowly: make apps use TCP
+    var tunedV125: Boolean = false,     // one-time upgrade of old saved defaults
     var hevLog: String = "warn", var hevTimeouts: String = "300,60",
     // Core
     var engine: String = "xray",                    // xray | singbox

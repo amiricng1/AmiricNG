@@ -6,10 +6,14 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import hev.htproxy.TProxyService
@@ -35,6 +39,12 @@ class AmiricVpnService : VpnService() {
     @Volatile private var statsRun = false
     @Volatile private var lastLine = ""
     private var retries = 0
+    @Volatile private var requests = 0        // every new start/stop request interrupts a running reconnect loop
+    private var session = 0
+    private var sessionRequest = 0
+    private var launchedAt = 0L
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastNetwork: Network? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -42,6 +52,7 @@ class AmiricVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        requests++
         if (intent?.action == ACTION_STOP) {
             exec.execute { teardown(); Repo.setState(VState.OFF); removeForeground(); stopSelf() }
             return START_NOT_STICKY
@@ -55,10 +66,12 @@ class AmiricVpnService : VpnService() {
             Repo.log("foreground start failed: $t")
         }
         exec.execute { teardown(); startAll() }
-        return START_NOT_STICKY
+        // sticky: if Android kills the app to free memory, the connection comes back by itself
+        return if (Repo.settings.autoReconnect) START_STICKY else START_NOT_STICKY
     }
 
     override fun onRevoke() {
+        requests++
         exec.execute { teardown(); Repo.setState(VState.OFF); stopSelf() }
     }
 
@@ -72,6 +85,8 @@ class AmiricVpnService : VpnService() {
     private fun startAll() {
         stopping = false
         retries = 0
+        session++
+        sessionRequest = requests
         Repo.setState(VState.CONNECTING)
         try {
             val node = Repo.selected() ?: error(L("اول یک سرور انتخاب کن.", "Select a server first."))
@@ -91,6 +106,7 @@ class AmiricVpnService : VpnService() {
             Repo.setState(VState.ON)
             updateNotification(if (st.mode == "vpn") "VPN" else "127.0.0.1:$port")
             if (st.mode == "vpn") startStats(st)
+            watchNetwork(node, ip, st, port)
         } catch (t: Throwable) {
             Repo.log("ERROR: " + android.util.Log.getStackTraceString(t))
             teardown()
@@ -127,6 +143,7 @@ class AmiricVpnService : VpnService() {
         pb.environment()["XRAY_LOCATION_ASSET"] = filesDir.path
         val p = pb.start()
         engine = p
+        launchedAt = SystemClock.elapsedRealtime()
         Thread {
             try {
                 p.inputStream.bufferedReader().forEachLine { l ->
@@ -138,7 +155,8 @@ class AmiricVpnService : VpnService() {
         }.start()
         Thread {
             val code = try { p.waitFor() } catch (t: Throwable) { -1 }
-            if (!stopping && engine === p) exec.execute { onEngineDied(code, node, ip, st, port) }
+            // checked again on the worker thread: a newer core may have replaced this one in the meantime
+            if (!stopping && engine === p) exec.execute { if (engine === p) onEngineDied(code, node, ip, st, port) }
         }.start()
     }
 
@@ -159,12 +177,15 @@ class AmiricVpnService : VpnService() {
     private fun onEngineDied(code: Int, node: Node, ip: String, st: Settings, port: Int) {
         if (stopping) return
         Repo.log("core exited (code $code)")
-        if (st.autoReconnect && retries < 5) {
+        // the 5 retries are per incident, not per session: a core that ran for a minute starts counting again
+        if (SystemClock.elapsedRealtime() - launchedAt > 60_000) retries = 0
+        while (st.autoReconnect && retries < 5) {
             retries++
             Repo.setState(VState.CONNECTING, "$retries/5")
             try {
-                Thread.sleep(2000)
-                if (stopping) return
+                Thread.sleep(minOf(1000L * retries, 4000L))
+                if (stopping || requests != sessionRequest) return
+                killEngine()
                 launchEngine(node, ip, st, port)
                 waitPort(port)
                 Repo.setState(VState.ON)
@@ -178,6 +199,54 @@ class AmiricVpnService : VpnService() {
         stopSelf()
     }
 
+    /** Wi-Fi <-> mobile data: the core's old connections are dead but take minutes to time out, so restart the core at once (the tunnel stays up). */
+    private fun watchNetwork(node: Node, ip: String, st: Settings, port: Int) {
+        if (Build.VERSION.SDK_INT < 24) return
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val mine = session
+        lastNetwork = null
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+                if (st.mode == "vpn") runCatching { setUnderlyingNetworks(arrayOf(network)) }
+                exec.execute {
+                    if (stopping || mine != session) return@execute
+                    val old = lastNetwork
+                    lastNetwork = network
+                    if (old != null && old != network && st.autoReconnect) restartCore(node, ip, st, port)
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (st.mode == "vpn") runCatching { setUnderlyingNetworks(null) }
+            }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(callback); netCallback = callback }
+            .onFailure { Repo.log("network watch unavailable: $it") }
+    }
+
+    private fun restartCore(node: Node, ip: String, st: Settings, port: Int) {
+        Repo.log("network changed: restarting the core")
+        killEngine()
+        try {
+            launchEngine(node, ip, st, port)
+            waitPort(port)
+        } catch (t: Throwable) {
+            Repo.log("ERROR: $t")
+            onEngineDied(-1, node, ip, st, port)
+        }
+    }
+
+    /** Stops the core and waits for it to be gone, so the next one can take the same port. */
+    private fun killEngine() {
+        val p = engine ?: return
+        engine = null
+        runCatching { p.destroy() }
+        var waited = 0
+        while (alive(p) && waited < 1000) { Thread.sleep(20); waited += 20 }
+        if (alive(p) && Build.VERSION.SDK_INT >= 26) runCatching { p.destroyForcibly() }
+    }
+
     private fun establishTun(st: Settings, port: Int) {
         val dns = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").find(st.vpnDns.trim())?.value ?: "1.1.1.1"
         val prefix = st.vpnAddress.trim().removeSuffix(".x").removeSuffix(".").ifEmpty { "10.10.14" }
@@ -187,6 +256,8 @@ class AmiricVpnService : VpnService() {
             .addAddress("$prefix.1", 30)
             .addRoute("0.0.0.0", 0)
             .addDnsServer(dns)
+        // Android treats every VPN as metered by default, so Instagram / Telegram go into data saver: follow the real network instead
+        if (Build.VERSION.SDK_INT >= 29) b.setMetered(false)
         // IPv6 always enters the tunnel when leak protection is on (hev drops it if IPv6 is off), so the real IPv6 can never reach WebRTC/STUN
         if (st.ipv6 || st.blockWebrtc) { b.addAddress("da26:2626::1", 126); b.addRoute("::", 0) }
 
@@ -255,11 +326,12 @@ class AmiricVpnService : VpnService() {
     private fun teardown() {
         stopping = true
         statsRun = false
+        netCallback?.let { cb -> runCatching { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(cb) } }
+        netCallback = null
         if (tunnelStarted) { runCatching { TProxyService.TProxyStopService() }; tunnelStarted = false }
         runCatching { tun?.close() }
         tun = null
-        engine?.let { runCatching { it.destroy() } }
-        engine = null
+        killEngine()
     }
 
     @Suppress("DEPRECATION")

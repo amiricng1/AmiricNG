@@ -1,4 +1,4 @@
-// Downloads the newest Xray-core and sing-box (Windows x64) into core/ so the installer bundles them,
+// Downloads a tested Xray-core version and the newest sing-box (Windows x64) into core/ so the installer bundles them,
 // Runs in CI (and locally) before electron-builder.
 const fs = require('fs');
 const path = require('path');
@@ -55,9 +55,9 @@ async function install(url, name, exe) {
 (async () => {
   fs.mkdirSync(core, { recursive: true });
 
-  // ---- Xray: latest, then a known-good fallback ----
+  // ---- Xray: a tested version (new releases remove config options), then an older fallback ----
   if (!fs.existsSync(path.join(core, 'xray', 'xray.exe'))) {
-    const bases = ['https://github.com/XTLS/Xray-core/releases/latest/download', 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9'];
+    const bases = [process.env.XRAY_VERSION || 'v26.12.22', 'v26.11.9'].map((v) => `https://github.com/XTLS/Xray-core/releases/download/${v}`);
     let ok = false;
     for (const b of bases) {
       try { await install(`${b}/Xray-windows-64.zip`, 'xray', 'xray.exe'); console.log('xray ok:', b); ok = true; break; } catch (e) { console.log('xray failed:', e.message); }

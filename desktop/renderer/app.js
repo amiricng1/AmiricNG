@@ -1,7 +1,7 @@
 'use strict';
 const $ = (s) => document.querySelector(s);
 // thin white line under the header while a subscription updates / a test runs (like v2rayNG)
-const BAR = new Set(['update-sub', 'update-subs', 'add-sub', 'import', 'ping', 'real-delay']);
+const BAR = new Set(['update-sub', 'update-subs', 'add-sub', 'import', 'ping', 'real-delay', 'best']);
 let barN = 0;
 const A = async (c, ...a) => {
   if (!BAR.has(c)) return window.api.call(c, ...a);
@@ -292,17 +292,18 @@ function connectBest(list) {
   if (!list.length) return toast(L('سروری برای تست نیست.', 'No servers to test.'), true);
   return task(async () => {
     toast(L('در حال پیدا کردن بهترین سرور...', 'Finding the best server...'));
-    const ids = list.map((n) => n.id); const wait = () => new Promise((r) => setTimeout(r, 80));
+    const ids = list.map((n) => n.id);
     ids.forEach((id) => { delete pings[id]; delete delays[id]; }); renderList();
-    await A('real-delay', ids); await wait();
-    const pickLowest = (map) => list.filter((n) => map[n.id] != null && map[n.id] >= 0).sort((a, b) => map[a.id] - map[b.id])[0];
-    let best = pickLowest(delays), ms = best && delays[best.id];
-    if (!best) { await A('ping', ids); await wait(); best = pickLowest(pings); ms = best && pings[best.id]; }
+    const found = await A('best', ids);
+    if (found && found.cancelled) return;
+    const best = found && list.find((n) => n.id === found.id);
     if (!best) throw new Error(L('هیچ سروری جواب نداد.', 'No server responded.'));
+    if (found.tcpOnly) delete delays[best.id];
     db.selected = best.id; await A('select', best.id); renderHeader(); renderList();
     await A('connect');
     const nm = stripFlags(best.name) || best.host;
-    return L(`بهترین سرور: ${nm} (${ms} ms)`, `Best server: ${nm} (${ms} ms)`);
+    const kind = found.tcpOnly ? L('پینگ TCP: ', 'TCP ping: ') : '';
+    return L(`بهترین سرور: ${nm} (${kind}${found.ms} ms)`, `Best server: ${nm} (${kind}${found.ms} ms)`);
   });
 }
 
@@ -408,6 +409,7 @@ const SCHEMA = () => [
     { k: 'bypassLan', t: 'bool', label: L('عبور شبکه محلی', 'Bypass LAN') }, { k: 'autoReconnect', t: 'bool', label: L('اتصال مجدد خودکار', 'Auto reconnect') },
     { k: 'autoPing', t: 'bool', label: L('تست تأخیر واقعی خودکار هنگام ورود', 'Auto real-delay test on app start') }, { k: 'allowLan', t: 'bool', label: L('اشتراک VPN با شبکه (Share)', 'Share VPN on the local network') },
     { k: 'blockWebrtc', t: 'bool', label: L('جلوگیری از نشت WebRTC و IPv6', 'Block WebRTC / IPv6 leaks') },
+    { k: 'blockQuic', t: 'bool', label: L('آپلود سریع‌تر (بستن QUIC)', 'Faster upload (block QUIC)') },
   ] },
   { sec: 'DNS', items: [
     { k: 'remoteDns', t: 'text', label: 'Remote DNS' }, { k: 'directDns', t: 'text', label: 'Direct DNS' }, { k: 'dnsHosts', t: 'text', label: 'DNS hosts (domain:address,…)' },

@@ -18,9 +18,14 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.google.gson.Gson
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -36,6 +41,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.util.Locale
+import java.util.PriorityQueue
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -114,6 +120,8 @@ object Repo {
         }
 
         if (!settings.engineMigrated) { settings = settings.copy(engine = "xray", engineMigrated = true); save() }
+        // 1.2.5: a large TUN MTU gives much faster uploads; only the old default is raised, a custom value is kept
+        if (!settings.tunedV125) { settings = settings.copy(tunedV125 = true, mtu = if (settings.mtu == 1500) 8500 else settings.mtu); save() }
         // servers saved by older builds: re-read the original link so new fields (xhttp mode/extra, encryption, ...) are filled in
         runCatching {
             var changed = false
@@ -328,52 +336,120 @@ object Repo {
     }
 
     // ---------- tests ----------
-    suspend fun pingAll() {
+    private const val PING_PARALLEL = 64
+    /** Longest "Best Location" may spend testing; starting the core afterwards keeps tap-to-connected under 15 s. */
+    const val BEST_BUDGET_MS = 12_500L
+    /** After the first server passes the real test, others get this long to beat it. */
+    private const val BEST_GRACE_MS = 2_500L
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val pingIo = Dispatchers.IO.limitedParallelism(PING_PARALLEL)
+
+    /** Servers reached over UDP: a TCP connect says nothing about them. */
+    fun isUdp(n: Node) = n.proto in Engines.udpProtos || n.net == "kcp" || (n.net == "xhttp" && n.alpn.trim() == "h3")
+
+    private fun endpointKey(n: Node) = n.host.lowercase() + ":" + n.port
+
+    suspend fun pingAll() = withContext(Dispatchers.Main) {
         testRuns++
         try {
             pings.clear()
             delays.clear()          // a new test must not be hidden behind old real-delay numbers
-            val sem = Semaphore(24)
-            coroutineScope {
-                servers.toList().map { n ->
-                    async(Dispatchers.IO) {
-                        val ms = sem.withPermit { tcpPing(n) }
-                        withContext(Dispatchers.Main) { pings[n.id] = ms }
-                    }
-                }.awaitAll()
-            }
+            val (udp, tcp) = servers.toList().partition { isUdp(it) }
+            udp.forEach { pings[it.id] = -3 }
+            pingEndpoints(tcp) { same, ms -> same.forEach { pings[it.id] = ms } }
         } finally { testRuns-- }
     }
 
-    /** TCP-pings only [list] and leaves the numbers of the other servers alone. */
-    suspend fun pingList(list: List<Node>) {
-        testRuns++
-        try {
-            list.forEach { pings.remove(it.id) }
-            val sem = Semaphore(24)
-            coroutineScope {
-                list.map { n ->
-                    async(Dispatchers.IO) {
-                        val ms = sem.withPermit { tcpPing(n) }
-                        withContext(Dispatchers.Main) { pings[n.id] = ms }
-                    }
-                }.awaitAll()
+    /** Pings every host:port once (servers that share it share the answer); [report] runs on the caller's thread. */
+    private suspend fun pingEndpoints(list: List<Node>, report: (List<Node>, Int) -> Unit) {
+        coroutineScope {
+            list.groupBy { endpointKey(it) }.values.forEach { same ->
+                launch {
+                    val ms = withContext(pingIo) { tcpPing(same[0].host, same[0].port) }
+                    report(same, ms)
+                }
             }
-        } finally { testRuns-- }
+        }
     }
+
+    class Best(val node: Node, val ms: Int, val tcpOnly: Boolean)
+
+    private class Probe(val nodes: List<Node>, val ms: Int, val real: Boolean)
 
     /**
-     * The server with the lowest delay in [list]: a real-delay test first (what the user actually feels),
-     * a plain TCP ping as the fallback when no server answered the real test. Null when nothing answers.
+     * The fastest server of [list], decided within [BEST_BUDGET_MS].
+     * Every server is TCP pinged; the ones that answer are real-delay tested right away, lowest ping first.
+     * If none passes the real test in time, the best server that answered the ping is returned. Null when nothing answers.
      */
-    suspend fun findBest(list: List<Node>): Pair<Node, Int>? {
-        if (list.isEmpty()) return null
-        realDelayAll(list)
-        var best = list.filter { (delays[it.id] ?: -1) >= 0 }.minByOrNull { delays[it.id] ?: Int.MAX_VALUE }
-        if (best != null) return best to (delays[best.id] ?: 0)
-        pingList(list)
-        best = list.filter { (pings[it.id] ?: -1) >= 0 }.minByOrNull { pings[it.id] ?: Int.MAX_VALUE }
-        return best?.let { it to (pings[it.id] ?: 0) }
+    suspend fun findBest(list: List<Node>): Best? = withContext(Dispatchers.Main) {
+        if (list.isEmpty()) return@withContext null
+        testRuns++
+        // not a child of this coroutine: blocking probes still running at the deadline must not hold the answer back
+        val probes = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            list.forEach { pings.remove(it.id); delays.remove(it.id) }
+            val events = Channel<Probe>(Channel.UNLIMITED)
+            val tcp = HashMap<String, Int>()      // id -> TCP ping (only servers that answered)
+            val real = HashMap<String, Int>()     // id -> real delay (every server that was tested)
+            val (udpNodes, tcpNodes) = list.partition { isUdp(it) }
+            udpNodes.forEach { pings[it.id] = -3 }
+            val udpQueue = ArrayDeque(udpNodes)
+            val tcpQueue = PriorityQueue<Pair<Node, Int>>(11) { a, b -> a.second.compareTo(b.second) }
+
+            val groups = tcpNodes.groupBy { endpointKey(it) }.values
+            var waitingPings = groups.size
+            groups.forEach { same ->
+                probes.launch { events.send(Probe(same, withContext(pingIo) { tcpPing(same[0].host, same[0].port) }, false)) }
+            }
+
+            val workers = settings.delayConcurrent.coerceIn(4, 12)
+            var running = 0
+            var udpRunning = 0
+            fun now() = System.nanoTime() / 1_000_000
+            val deadline = now() + BEST_BUDGET_MS
+            var firstOk = 0L
+            while (true) {
+                while (running < workers) {
+                    // UDP servers can't be pre-filtered: don't let them take every worker while pings are still coming in
+                    val udpAllowed = udpQueue.isNotEmpty() && (udpRunning < workers / 2 || (tcpQueue.isEmpty() && waitingPings == 0))
+                    val takeUdp = udpAllowed && (tcpQueue.isEmpty() || udpRunning <= running - udpRunning)
+                    val n = if (takeUdp) udpQueue.removeFirst() else tcpQueue.poll()?.first ?: break
+                    running++
+                    if (takeUdp) udpRunning++
+                    probes.launch { events.send(Probe(listOf(n), realDelay(n), true)) }
+                }
+                if (running == 0 && waitingPings == 0) break
+                val until = if (firstOk > 0) minOf(deadline, firstOk + BEST_GRACE_MS) else deadline
+                val left = until - now()
+                if (left <= 0) break
+                val e = withTimeoutOrNull(left) { events.receive() } ?: break
+                if (e.real) {
+                    val n = e.nodes[0]
+                    running--
+                    if (isUdp(n)) udpRunning--
+                    real[n.id] = e.ms
+                    delays[n.id] = e.ms
+                    if (e.ms >= 0 && firstOk == 0L) firstOk = now()
+                } else {
+                    waitingPings--
+                    for (n in e.nodes) {
+                        pings[n.id] = e.ms
+                        if (e.ms >= 0) { tcp[n.id] = e.ms; tcpQueue.add(n to e.ms) }
+                    }
+                }
+            }
+
+            val passed = list.filter { (real[it.id] ?: -1) >= 0 }.minByOrNull { real.getValue(it.id) }
+            if (passed != null) return@withContext Best(passed, real.getValue(passed.id), false)
+            // nothing passed in time: take a server that answered the ping - untested ones before ones that failed the real test
+            val answered = list.filter { it.id in tcp }
+                .minWithOrNull(compareBy<Node> { if (real[it.id] == -1) 1 else 0 }.thenBy { tcp.getValue(it.id) })
+            answered?.let { delays.remove(it.id); Best(it, tcp.getValue(it.id), true) }
+        } finally {
+            probes.cancel()       // kills the test cores that are still running
+            testRuns--
+        }
     }
 
     private val dnsCache = ConcurrentHashMap<String, Pair<String, Long>>()
@@ -394,8 +470,8 @@ object Repo {
             val ctx = javax.net.ssl.SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf<javax.net.ssl.TrustManager>(trustAll), null)
             val raw = Socket()
-            raw.connect(InetSocketAddress(ip, n.port), 6000)
-            raw.soTimeout = 6000
+            raw.connect(InetSocketAddress(ip, n.port), 4000)
+            raw.soTimeout = 4000
             (ctx.socketFactory.createSocket(raw, sni, n.port, true) as javax.net.ssl.SSLSocket).use { ssl ->
                 ssl.startHandshake()
                 val der = ssl.session.peerCertificates[0].encoded
@@ -418,21 +494,19 @@ object Repo {
         return ip
     }
 
-    /** TCP connect time to the resolved IP, best of 3. UDP based protocols can't be TCP-pinged (-3). */
-    private fun tcpPing(n: Node): Int {
-        if (n.proto in Engines.udpProtos) return -3
-        val ip = try { resolveCached(n.host) } catch (e: Exception) { return -1 }
-        var best = Int.MAX_VALUE
-        var fails = 0
-        for (i in 0 until 3) {
-            if (fails >= 2) break            // a dead server costs 2 timeouts, not 3
-            val t0 = System.nanoTime()
-            try {
-                Socket().use { it.connect(InetSocketAddress(ip, n.port), 2000) }
-                best = minOf(best, ((System.nanoTime() - t0) / 1_000_000).toInt())
-            } catch (e: Exception) { fails++ }
-        }
-        return if (best == Int.MAX_VALUE) -1 else best
+    private fun connectMs(ip: String, port: Int, timeout: Int): Int = try {
+        val t0 = System.nanoTime()
+        Socket().use { it.connect(InetSocketAddress(ip, port), timeout) }
+        ((System.nanoTime() - t0) / 1_000_000).toInt()
+    } catch (e: Exception) { -1 }
+
+    /** TCP connect time to the resolved IP: best of two for a live server, one retry for a silent one. -1 = no answer. */
+    private fun tcpPing(host: String, port: Int): Int {
+        val ip = try { resolveCached(host) } catch (e: Exception) { return -1 }
+        val first = connectMs(ip, port, 1500)
+        if (first < 0) return connectMs(ip, port, 2000)
+        val second = connectMs(ip, port, minOf(1500, first * 2 + 200))
+        return if (second < 0) first else minOf(first, second)
     }
 
     private val usedPorts = java.util.Collections.synchronizedSet(HashSet<Int>())
@@ -463,6 +537,8 @@ object Repo {
         val ip = if (st.resolveOutbound) runCatching { resolveCached(n.host) }.getOrDefault(n.host) else n.host
         val cfg = File(c.cacheDir, "t_${n.id}_$port.json")
         var p: Process? = null
+        var killer: kotlinx.coroutines.Job? = null
+        fun kill(x: Process?) { runCatching { if (android.os.Build.VERSION.SDK_INT >= 26) x?.destroyForcibly() else x?.destroy() } }
         try {
             cfg.writeText(if (xray) XrayConfig.build(withPin(n, ip), ip, st, rules.toList(), port, geoAvailable()) else SingBoxConfig.build(n, ip, st, rules.toList(), port))
             val cmd = if (xray) listOf(bin.path, "run", "-c", cfg.path) else listOf(bin.path, "run", "-c", cfg.path, "-D", c.cacheDir.path)
@@ -470,21 +546,23 @@ object Repo {
             pb.environment()["XRAY_LOCATION_ASSET"] = c.filesDir.path
             val proc = pb.start()
             p = proc
+            // a cancelled test (deadline reached / new test started) must not keep its core alive
+            killer = launch(Dispatchers.Default, CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { kill(proc) } }
             val tail = java.util.concurrent.ConcurrentLinkedQueue<String>()
             Thread { runCatching { proc.inputStream.bufferedReader().forEachLine { l -> tail.add(l); if (tail.size > 12) tail.poll() } } }.start()
             var up = false
-            repeat(60) {
-                if (!up && isActive) {
-                    try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }; up = true } catch (e: Exception) { Thread.sleep(100) }
-                }
+            val upBy = System.nanoTime() + 6_000_000_000L
+            while (!up && isActive && System.nanoTime() < upBy) {
+                try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }; up = true } catch (e: Exception) { Thread.sleep(25) }
             }
             if (!isActive) return@withContext -1
             if (!up) { log("test ${n.name} [$engine]: core did not start\n" + tail.joinToString("\n")); return@withContext -1 }
             val r = timeThroughProxy(port, st.delayUrl)
-            if (r < 0) log("test ${n.name} [$engine]: no answer through the server\n" + tail.joinToString("\n"))
+            if (r < 0 && isActive) log("test ${n.name} [$engine]: no answer through the server\n" + tail.joinToString("\n"))
             r
         } catch (e: Throwable) { log("test ${n.name} [$engine]: $e"); -1 } finally {
-            runCatching { if (android.os.Build.VERSION.SDK_INT >= 26) p?.destroyForcibly() else p?.destroy() }
+            killer?.cancel()
+            kill(p)
             cfg.delete()
             releasePort(port)
         }
@@ -493,8 +571,8 @@ object Repo {
     private val delayFallbacks = listOf("http://cp.cloudflare.com/generate_204", "https://www.gstatic.com/generate_204")
 
     /** Time a request through the local proxy. The configured URL goes first; if it fails fast (blocked or reset) a fallback URL is tried,
-     *  so a blocked test URL no longer marks a working server as dead. Best of three requests, so one slow packet can't ruin the number.
-     *  A dead server still costs at most ~12 s in total. */
+     *  so a blocked test URL no longer marks a working server as dead. Best of two requests, so one slow packet can't ruin the number.
+     *  A dead server costs about 9 s at most. */
     private fun timeThroughProxy(port: Int, url: String): Int {
         val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
         fun hit(u: String, timeout: Int): Int {
@@ -505,14 +583,14 @@ object Repo {
             runCatching { conn.inputStream.use { it.readBytes() } }
             return if (code in 200..399) ((System.nanoTime() - t0) / 1_000_000).toInt() else -1
         }
-        val deadline = System.nanoTime() / 1_000_000 + 12000
+        val deadline = System.nanoTime() / 1_000_000 + 9000
         for (u in (listOf(url) + delayFallbacks).distinct()) {
             val left = (deadline - System.nanoTime() / 1_000_000).toInt()
             if (left < 1500) break
-            val first = runCatching { hit(u, minOf(8000, left)) }.getOrDefault(-1)
+            val first = runCatching { hit(u, minOf(6000, left)) }.getOrDefault(-1)
             if (first < 0) continue
-            val warm = (1..2).map { runCatching { hit(u, 5000) }.getOrDefault(-1) }.filter { it >= 0 }
-            return minOf(first, warm.minOrNull() ?: first)
+            val warm = runCatching { hit(u, 2500) }.getOrDefault(-1)
+            return if (warm >= 0) minOf(first, warm) else first
         }
         return -1
     }
@@ -525,25 +603,26 @@ object Repo {
 
     fun noteEngine(e: String) { main.post { activeEngine = e } }
 
-    suspend fun realDelayAll(list: List<Node> = servers.toList()) {
+    suspend fun realDelayAll(list: List<Node> = servers.toList()) = withContext(Dispatchers.Main) {
         testRuns++
         try {
             list.forEach { delays.remove(it.id); pings.remove(it.id) }
+            // quick TCP check first: a server that does not even accept a connection needs no core and no 9 s wait
+            val tcp = HashMap<String, Int>()
+            if (settings.resolveOutbound) pingEndpoints(list.filterNot { isUdp(it) }) { same, ms ->
+                same.forEach { if (ms < 0) delays[it.id] = -1 else tcp[it.id] = ms }
+            }
+            val alive = list.filter { delays[it.id] != -1 }.sortedBy { tcp[it.id] ?: 500 }
             val sem = Semaphore(settings.delayConcurrent.coerceIn(1, 16))
             suspend fun pass(l: List<Node>) {
                 coroutineScope {
-                    l.map { n ->
-                        async(Dispatchers.IO) {
-                            val ms = sem.withPermit { realDelay(n) }
-                            withContext(Dispatchers.Main) { delays[n.id] = ms }
-                        }
-                    }.awaitAll()
+                    l.forEach { n -> launch { delays[n.id] = sem.withPermit { realDelay(n) } } }
                 }
             }
-            pass(list)
+            pass(alive)
             // one more try for the failures: a flaky first attempt must not mark a working server as dead
-            val failed = list.filter { delays[it.id] == -1 }
-            if (failed.isNotEmpty() && failed.size < list.size && failed.size <= 40) pass(failed)
+            val failed = alive.filter { delays[it.id] == -1 }
+            if (failed.isNotEmpty() && failed.size < alive.size && failed.size <= 20) pass(failed)
         } finally { testRuns-- }
     }
 

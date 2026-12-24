@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Downloads the newest stable sing-box and the newest Xray-core (falls back to v26.11.9) for every
+# Downloads the newest stable sing-box and a tested Xray-core version (falls back to v26.11.9) for every
 # supported ABI and stores them as libsingbox.so / libxray.so so Android extracts them into
 # nativeLibraryDir (executable). Also copies geoip.dat / geosite.dat into the app assets.
 # No GitHub API / jq needed: release assets follow a fixed naming scheme.
@@ -10,6 +10,9 @@ ASSETS="$APP/assets"
 TMP="$(mktemp -d)"
 C=(curl -fsSL --http1.1 --retry 3 --retry-delay 2)
 SB="https://github.com/SagerNet/sing-box/releases/download"
+# Xray is pinned: new releases remove config options and would silently break every server.
+# Before raising it, check that the app's generated config passes `xray run -test`.
+XRAY_VERSION="${XRAY_VERSION:-v26.12.22}"
 XRAY_FALLBACK="${XRAY_FALLBACK:-v26.11.9}"
 mkdir -p "$ASSETS"
 
@@ -22,7 +25,7 @@ for v in $latest $(seq 30 -1 0 | sed 's/^/1.14./') $(seq 30 -1 0 | sed 's/^/1.13
 done
 [ -n "$SB_VER" ] || { echo "no sing-box release found"; exit 1; }
 echo "sing-box release used: v$SB_VER (latest tag: ${latest:-unknown})"
-echo "xray: latest release (fallback $XRAY_FALLBACK)"
+echo "xray: $XRAY_VERSION (fallback $XRAY_FALLBACK)"
 
 # fetch_abi <abi> <sing-box arch name> <xray zip names...>
 fetch_abi() {
@@ -42,7 +45,7 @@ fetch_abi() {
   echo "== $abi: xray =="
   local x base
   for x in "$@"; do
-    for base in "https://github.com/XTLS/Xray-core/releases/latest/download" "https://github.com/XTLS/Xray-core/releases/download/$XRAY_FALLBACK"; do
+    for base in "https://github.com/XTLS/Xray-core/releases/download/$XRAY_VERSION" "https://github.com/XTLS/Xray-core/releases/download/$XRAY_FALLBACK"; do
       if "${C[@]}" -o "$d/x.zip" "$base/$x" && unzip -o -q "$d/x.zip" -d "$d/x" && [ -f "$d/x/xray" ]; then
         cp "$d/x/xray" "$out/libxray.so" && echo "ok: $base/$x"
         [ -f "$d/x/geoip.dat" ] && [ ! -f "$ASSETS/geoip.dat" ] && cp "$d/x/geoip.dat" "$d/x/geosite.dat" "$ASSETS/" 2>/dev/null

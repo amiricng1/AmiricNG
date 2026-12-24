@@ -25,7 +25,7 @@ const defaults = {
     engine: 'xray', mode: 'proxy', route: 'bypass_ir', port: 10808, bypassLan: true, sniffing: true, autoReconnect: true,
     remoteDns: 'https://1.1.1.1/dns-query', directDns: '8.8.8.8', dnsHosts: '', logLevel: 'warning', language: 'auto',
     delayUrl: 'https://www.gstatic.com/generate_204', infoUrl: 'https://api.ip.sb/geoip',
-    customDirect: '', customProxy: '', customBlock: '', fragment: false, mux: false, resolveOutbound: true, autoPing: true, blockWebrtc: true, allowLan: false,
+    customDirect: '', customProxy: '', customBlock: '', fragment: false, mux: false, resolveOutbound: true, autoPing: true, blockWebrtc: true, allowLan: false, blockQuic: true,
   },
 };
 let db = loadDb();
@@ -90,22 +90,41 @@ async function resolveCached(host) {
   return r.address;
 }
 
-async function tcpPing(n) {
-  if (UDP_PROTOS.has(n.proto)) return -3;
+// Servers reached over UDP: a TCP connect says nothing about them.
+const isUdp = (n) => UDP_PROTOS.has(n.proto) || n.net === 'kcp' || (n.net === 'xhttp' && (n.alpn || '').trim() === 'h3');
+
+const connectMs = (host, port, timeout) => new Promise((res) => {
+  const t0 = process.hrtime.bigint();
+  const sck = net.connect({ host, port, timeout });
+  sck.once('connect', () => { sck.destroy(); res(Number((process.hrtime.bigint() - t0) / 1000000n)); });
+  sck.once('timeout', () => { sck.destroy(); res(-1); });
+  sck.on('error', () => res(-1));
+});
+
+/** TCP connect time: best of two for a live server, one retry for a silent one. -1 = no answer. */
+async function tcpPing(host, port) {
   let ip;
-  try { ip = await resolveCached(n.host); } catch (e) { return -1; }
-  let best = Infinity, fails = 0;
-  for (let i = 0; i < 3 && fails < 2; i++) {      // a dead server costs 2 timeouts, not 3
-    const ms = await new Promise((res) => {
-      const t0 = process.hrtime.bigint();
-      const sck = net.connect({ host: ip, port: n.port, timeout: 2000 });
-      sck.once('connect', () => { sck.destroy(); res(Number((process.hrtime.bigint() - t0) / 1000000n)); });
-      sck.once('timeout', () => { sck.destroy(); res(-1); });
-      sck.once('error', () => res(-1));
-    });
-    if (ms >= 0) { if (ms < best) best = ms; } else fails++;
-  }
-  return best === Infinity ? -1 : best;
+  try { ip = await resolveCached(host); } catch (e) { return -1; }
+  const first = await connectMs(ip, port, 1500);
+  if (first < 0) return connectMs(ip, port, 2000);
+  const second = await connectMs(ip, port, Math.min(1500, first * 2 + 200));
+  return second < 0 ? first : Math.min(first, second);
+}
+
+/** Servers that share host:port share one ping. */
+function endpoints(list) {
+  const m = new Map();
+  list.forEach((n) => { const k = `${n.host.toLowerCase()}:${n.port}`; if (!m.has(k)) m.set(k, []); m.get(k).push(n); });
+  return [...m.values()];
+}
+const PING_PARALLEL = 64;
+async function pingEndpoints(list, alive, report) {
+  const groups = endpoints(list);
+  let i = 0;
+  const worker = async () => {
+    while (i < groups.length && alive()) { const same = groups[i++]; const ms = await tcpPing(same[0].host, same[0].port); if (alive()) report(same, ms); }
+  };
+  await Promise.all(Array.from({ length: Math.min(PING_PARALLEL, groups.length) }, worker));
 }
 
 const portFree = (p) => new Promise((r) => { const s = net.createServer(); s.once('error', () => r(false)); s.listen(p, '127.0.0.1', () => s.close(() => r(true))); });
@@ -124,10 +143,10 @@ const releasePorts = (p) => { reservedPorts.delete(p); reservedPorts.delete(p + 
 const waitPort = async (port, procRef, ms = 15000) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    if (procRef && procRef.exitCode !== null) throw new Error('core exited (code ' + procRef.exitCode + ')');
+    if (procRef && (procRef.exitCode !== null || procRef.killed)) throw new Error('core exited (code ' + procRef.exitCode + ')');
     const ok = await new Promise((res) => { const s = net.connect({ host: '127.0.0.1', port, timeout: 200 }); s.once('connect', () => { s.destroy(); res(true); }); s.once('error', () => res(false)); s.once('timeout', () => { s.destroy(); res(false); }); });
     if (ok) return;
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise((r) => setTimeout(r, 30));
   }
   throw new Error('core did not start (timeout)');
 };
@@ -147,11 +166,12 @@ function roundtrip(stream, host, p) {
 
 /** Latency through a local HTTP proxy: CONNECT + TLS, then two requests on the same connection (the 2nd is the real RTT). */
 async function timeOne(proxyPort, urlStr, timeoutMs) {
+  let raw = null;
   const work = (async () => {
     const u = new URL(urlStr);
     const secure = u.protocol === 'https:';
     const port = u.port || (secure ? 443 : 80);
-    const sock = await new Promise((res, rej) => { const s = net.connect(proxyPort, '127.0.0.1'); s.once('error', rej); s.once('connect', () => res(s)); });
+    const sock = await new Promise((res, rej) => { const s = net.connect(proxyPort, '127.0.0.1'); raw = s; s.on('error', rej); s.once('connect', () => res(s)); });
     sock.write(`CONNECT ${u.hostname}:${port} HTTP/1.1\r\nHost: ${u.hostname}:${port}\r\n\r\n`);
     await new Promise((res, rej) => {
       let b = '';
@@ -164,20 +184,21 @@ async function timeOne(proxyPort, urlStr, timeoutMs) {
     const a = await roundtrip(stream, u.hostname, p);
     if (a.status < 200 || a.status >= 400) { stream.destroy(); return -1; }
     let best = a.ms;
-    if (a.status === 204) for (let k = 0; k < 2; k++) { const b2 = await roundtrip(stream, u.hostname, p); if (b2.ms < best) best = b2.ms; }   // best of three
+    if (a.status === 204) for (let k = 0; k < 1; k++) { const b2 = await roundtrip(stream, u.hostname, p); if (b2.ms < best) best = b2.ms; }   // best of two
     stream.destroy();
     return best;
   })();
-  try { return await Promise.race([work, new Promise((r) => setTimeout(() => r(-1), timeoutMs))]); } catch (e) { return -1; }
+  let timer;
+  try { return await Promise.race([work, new Promise((r) => { timer = setTimeout(() => r(-1), timeoutMs); })]); } catch (e) { return -1; } finally { clearTimeout(timer); if (raw) raw.destroy(); }
 }
-// The configured URL first; if it fails fast (blocked/reset) a fallback URL is tried. A dead server still costs at most ~12 s.
+// The configured URL first; if it fails fast (blocked/reset) a fallback URL is tried. A dead server costs about 9 s at most.
 const DELAY_FALLBACKS = ['http://cp.cloudflare.com/generate_204', 'https://www.gstatic.com/generate_204'];
 async function timeViaProxy(proxyPort, urlStr) {
-  const deadline = Date.now() + 12000;
+  const deadline = Date.now() + 9000;
   for (const u of new Set([urlStr, ...DELAY_FALLBACKS])) {
     const left = deadline - Date.now();
     if (left < 1500) break;
-    const ms = await timeOne(proxyPort, u, Math.min(8000, left));
+    const ms = await timeOne(proxyPort, u, Math.min(6000, left));
     if (ms >= 0) return ms;
   }
   return -1;
@@ -212,7 +233,10 @@ async function withPin(n, ip) {
   return { ...n, x: { ...(n.x || {}), pcs: pin } };
 }
 
-async function realDelay(n) {
+const probes = new Set();                    // running test cores
+const killProc = (p) => { try { p.kill(); } catch (e) { /* ignore */ } };
+/** [bag] groups the test cores of one search so they can all be stopped at its deadline. */
+async function realDelay(n, bag) {
   const st = db.settings;
   const engine = pick(n, st.engine);
   const bin = engine && coreExe(engine);
@@ -224,21 +248,89 @@ async function realDelay(n) {
   const tst = { ...st, fragment: st.fragment, allowLan: false };
   let p = null;
   try {
+    if (bag && bag.closed) return -1;
     fs.writeFileSync(cfg, engine === 'xray' ? buildXray(n, ip, tst, customRules(st), port, geoAvailable(bin)) : buildSingBox(n, ip, tst, customRules(st), port, false).replace('"external_controller": "127.0.0.1:19090"', `"external_controller": "127.0.0.1:${port + 7}"`));
     p = spawn(bin, engine === 'xray' ? ['run', '-c', cfg] : ['run', '-c', cfg, '-D', os.tmpdir()], { windowsHide: true, env: { ...process.env, XRAY_LOCATION_ASSET: path.dirname(bin) } });
+    probes.add(p); if (bag) bag.add(p);
+    p.on('error', () => {});
     const tail = [];
     const cap = (d) => { stripAnsi(d.toString()).split(/\r?\n/).filter(Boolean).forEach((l) => { tail.push(l); if (tail.length > 8) tail.shift(); }); };
     p.stdout.on('data', cap); p.stderr.on('data', cap);
     const httpPort = engine === 'xray' ? port + 1 : port;
-    try { await waitPort(httpPort, p, 8000); } catch (e) { log(`test ${n.name} [${engine}]: ${e.message}\n${tail.join('\n')}`); return -1; }
+    try { await waitPort(httpPort, p, 6000); } catch (e) { if (!(bag && bag.closed)) log(`test ${n.name} [${engine}]: ${e.message}\n${tail.join('\n')}`); return -1; }
     const ms = await timeViaProxy(httpPort, st.delayUrl);
-    if (ms < 0) log(`test ${n.name} [${engine}]: no answer through the server\n${tail.join('\n')}`);
+    if (ms < 0 && !(bag && bag.closed)) log(`test ${n.name} [${engine}]: no answer through the server\n${tail.join('\n')}`);
     return ms;
   } finally {
-    try { if (p) p.kill(); } catch (e) { /* ignore */ }
+    if (p) { killProc(p); probes.delete(p); if (bag) bag.delete(p); }
     fs.rmSync(cfg, { force: true });
     releasePorts(port);
   }
+}
+
+// ---------- best location ----------
+const BEST_BUDGET_MS = 12500;   // testing limit; connecting afterwards keeps click-to-connected under 15 s
+const BEST_GRACE_MS = 2500;     // after the first server passes the real test, others get this long to beat it
+let cancelBest = null;
+
+/**
+ * Every server is TCP pinged; the ones that answer are real-delay tested right away, lowest ping first.
+ * If none passes in time, the best server that answered the ping is taken. Resolves null when nothing answers.
+ */
+function findBest(list) {
+  if (cancelBest) cancelBest();
+  return new Promise((resolve) => {
+    const bag = new Set(); bag.closed = false;
+    const tcp = new Map(), real = new Map();
+    const udpQueue = list.filter(isUdp);
+    const tcpNodes = list.filter((n) => !isUdp(n));
+    const tcpQueue = [];
+    const workers = Math.min(12, Math.max(4, db.settings.delayConcurrent || 8));
+    let waitingPings = endpoints(tcpNodes).length, running = 0, udpRunning = 0, grace = null;
+    const choose = () => {
+      const passed = list.filter((n) => real.get(n.id) >= 0).sort((a, b) => real.get(a.id) - real.get(b.id))[0];
+      if (passed) return { id: passed.id, ms: real.get(passed.id), tcpOnly: false };
+      // untested servers that answered the ping come before ones that failed the real test
+      const rank = (n) => (real.get(n.id) === -1 ? 1 : 0);
+      const n = list.filter((x) => tcp.has(x.id)).sort((a, b) => rank(a) - rank(b) || tcp.get(a.id) - tcp.get(b.id))[0];
+      return n ? { id: n.id, ms: tcp.get(n.id), tcpOnly: true } : null;
+    };
+    const finish = (result) => {
+      if (bag.closed) return;
+      bag.closed = true; cancelBest = null;
+      clearTimeout(deadline); clearTimeout(grace);
+      bag.forEach(killProc);
+      resolve(result !== undefined ? result : choose());
+    };
+    const deadline = setTimeout(() => finish(), BEST_BUDGET_MS);
+    const pump = () => {
+      while (!bag.closed && running < workers) {
+        // UDP servers can't be pre-filtered: don't let them take every worker while pings are still coming in
+        const udpAllowed = udpQueue.length > 0 && (udpRunning < workers / 2 || (!tcpQueue.length && !waitingPings));
+        const takeUdp = udpAllowed && (!tcpQueue.length || udpRunning <= running - udpRunning);
+        const n = takeUdp ? udpQueue.shift() : tcpQueue.shift();
+        if (!n) break;
+        running++; if (takeUdp) udpRunning++;
+        realDelay(n, bag).catch(() => -1).then((ms) => {
+          if (bag.closed) return;
+          running--; if (takeUdp) udpRunning--;
+          real.set(n.id, ms); send('delay-result', { id: n.id, ms });
+          if (ms >= 0 && !grace) grace = setTimeout(() => finish(), BEST_GRACE_MS);
+          pump();
+        });
+      }
+      if (!running && !waitingPings) finish();
+    };
+    cancelBest = () => finish({ cancelled: true });
+    udpQueue.forEach((n) => send('ping-result', { id: n.id, ms: -3 }));
+    pingEndpoints(tcpNodes, () => !bag.closed, (same, ms) => {
+      waitingPings--;
+      same.forEach((n) => { send('ping-result', { id: n.id, ms }); if (ms >= 0) { tcp.set(n.id, ms); tcpQueue.push(n); } });
+      tcpQueue.sort((a, b) => tcp.get(a.id) - tcp.get(b.id));
+      pump();
+    });
+    pump();
+  });
 }
 
 // ---------- sharing over the local network ----------
@@ -294,15 +386,25 @@ async function disconnect(silent) {
   if (!silent) setState('off');
 }
 
+let upSince = 0, userStopped = false;
+function scheduleReconnect() {
+  retries++; setState('connecting', { note: retries + '/5' });
+  rt = setTimeout(() => connect(false).catch((e) => {
+    log('reconnect failed: ' + e.message);
+    if (!userStopped && retries < 5) scheduleReconnect(); else setState('off', { error: 'connection lost' });
+  }), Math.min(1000 * retries, 4000));
+}
+
 function onExit(p, code) {
   if (proc !== p) return;
   proc = null; stopTraffic();
   log('core exited (code ' + code + ')');
   const was = state === 'on';
   (fs.existsSync(flagFile) ? setSysProxy(false).then(() => fs.rmSync(flagFile, { force: true })) : Promise.resolve()).then(() => {
+    // the 5 retries are per incident: a core that ran for a minute starts counting again
+    if (was && Date.now() - upSince > 60000) retries = 0;
     if (was && wantOn && db.settings.autoReconnect && retries < 5) {
-      retries++; setState('connecting', { note: retries + '/5' });
-      rt = setTimeout(() => connect(false).catch(() => {}), 2000);
+      scheduleReconnect();
     } else if (was) { wantOn = false; setState('off', { error: 'connection lost' }); }
   });
 }
@@ -343,7 +445,7 @@ async function connect(manual = true) {
     active = { engine, port, httpPort: engine === 'xray' ? port + 1 : port, mode: tun ? 'tun' : 'proxy' };
     setStunBlock(db.settings.blockWebrtc !== false && !tun);
     if (!tun) { fs.writeFileSync(flagFile, '1'); await setSysProxy(true, active.httpPort); }
-    setState('on'); watchTraffic();
+    upSince = Date.now(); setState('on'); watchTraffic();
   } catch (e) {
     await disconnect(true); setState('off'); throw e;
   }
@@ -510,31 +612,41 @@ let pingGen = 0, delayGen = 0;       // a new test supersedes the running one (o
 h('ping', async (ids) => {
   const gen = ++pingGen;
   const list = db.servers.filter((s) => ids.includes(s.id));
-  let i = 0;
-  const worker = async () => {
-    while (i < list.length && gen === pingGen) { const n = list[i++]; const ms = await tcpPing(n); if (gen === pingGen) send('ping-result', { id: n.id, ms }); }
-  };
-  await Promise.all(Array.from({ length: Math.min(24, list.length) }, worker));
+  list.filter(isUdp).forEach((n) => send('ping-result', { id: n.id, ms: -3 }));
+  await pingEndpoints(list.filter((n) => !isUdp(n)), () => gen === pingGen, (same, ms) => same.forEach((n) => send('ping-result', { id: n.id, ms })));
   return gen === pingGen;
 });
 h('real-delay', async (ids, single) => {
   const gen = single ? delayGen : ++delayGen;   // a single-server test never cancels a running "test all"
-  const list = db.servers.filter((s) => ids.includes(s.id));
+  let list = db.servers.filter((s) => ids.includes(s.id));
+  // quick TCP check first: a server that does not even accept a connection needs no core and no 9 s wait
+  if (!single && db.settings.resolveOutbound !== false) {
+    const ping = new Map();
+    await pingEndpoints(list.filter((n) => !isUdp(n)), () => gen === delayGen, (same, ms) => same.forEach((n) => {
+      ping.set(n.id, ms);
+      if (ms < 0) send('delay-result', { id: n.id, ms: -1 });
+    }));
+    list = list.filter((n) => ping.get(n.id) !== -1).sort((a, b) => (ping.get(a.id) ?? 500) - (ping.get(b.id) ?? 500));
+  }
   const run = async (items) => {
     const failed = [];
     let i = 0;
     const worker = async () => {
       while (i < items.length && gen === delayGen) { const n = items[i++]; const ms = await realDelay(n); if (ms < 0) failed.push(n); if (gen === delayGen) send('delay-result', { id: n.id, ms }); }
     };
-    await Promise.all(Array.from({ length: Math.min(Math.max(1, db.settings.delayConcurrent || 5), items.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(Math.max(1, db.settings.delayConcurrent || 8), items.length) }, worker));
     return failed;
   };
   const failed = await run(list);
   // one more try for the failures: a flaky first attempt must not mark a working server as dead
-  if (!single && failed.length && failed.length < list.length && failed.length <= 40 && gen === delayGen) await run(failed);
+  if (!single && failed.length && failed.length < list.length && failed.length <= 20 && gen === delayGen) await run(failed);
   return gen === delayGen;
 });
-h('stop-tests', () => { pingGen++; delayGen++; return true; });
+h('best', async (ids) => {
+  pingGen++; delayGen++; probes.forEach(killProc);          // a running test must not slow the search down
+  return findBest(db.servers.filter((s) => ids.includes(s.id)));
+});
+h('stop-tests', () => { pingGen++; delayGen++; if (cancelBest) cancelBest(); probes.forEach(killProc); return true; });
 h('share-info', () => {
   const xray = (db.settings.engine || 'xray') === 'xray';
   return { ips: lanIps(), port: db.settings.port, httpPort: db.settings.port + 1, engine: xray ? 'xray' : 'singbox', mode: db.settings.mode, tunUp: Object.prototype.hasOwnProperty.call(os.networkInterfaces(), 'AmiricNG'), active: active.mode };
@@ -547,8 +659,8 @@ h('exit-info', async () => {
   const cc = ['country_code', 'countryCode', 'country'].map((k) => j[k]).find((v) => typeof v === 'string' && v.length === 2) || '';
   return { ip: j.ip || '', cc: cc.toUpperCase() };
 });
-h('connect', () => connect(true));
-h('disconnect', () => disconnect(false));
+h('connect', () => { userStopped = false; return connect(true); });
+h('disconnect', () => { userStopped = true; return disconnect(false); });
 const appVer = () => app.getVersion().replace(/-(\d+)$/, '.$1');      // package.json keeps 1.2.3-1, the user sees 1.2.3.1
 h('versions', async () => ({ xray: await coreVersion('xray'), singbox: await coreVersion('singbox'), app: appVer() }));
 h('update-cores', updateCores);
