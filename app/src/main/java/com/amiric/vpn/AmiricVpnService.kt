@@ -35,6 +35,7 @@ class AmiricVpnService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private var engine: Process? = null
     private var tunnelStarted = false
+    private var tunKey = ""                    // the settings the current VPN interface was built with
     @Volatile private var stopping = false
     @Volatile private var statsRun = false
     @Volatile private var lastLine = ""
@@ -65,7 +66,9 @@ class AmiricVpnService : VpnService() {
         } catch (t: Throwable) {
             Repo.log("foreground start failed: $t")
         }
-        exec.execute { teardown(); startAll() }
+        val request = requests
+        // several quick taps: only the newest request is worth starting
+        exec.execute { if (request == requests) startAll() }
         // sticky: if Android kills the app to free memory, the connection comes back by itself
         return if (Repo.settings.autoReconnect) START_STICKY else START_NOT_STICKY
     }
@@ -84,6 +87,7 @@ class AmiricVpnService : VpnService() {
     // ---------- start ----------
     private fun startAll() {
         stopping = false
+        stopNetworkWatch()
         retries = 0
         session++
         sessionRequest = requests
@@ -100,13 +104,20 @@ class AmiricVpnService : VpnService() {
             Repo.activePort = port
             prepareAssets()
             Repo.log("--- ${node.name} · ${if (st.engine == "xray") "Xray" else "sing-box"} · ${st.mode} ---")
+            // Switching servers: keep the VPN interface and swap only the core. Closing it sent apps to the
+            // bare network for a moment, and many of them stayed stuck afterwards ("connected but nothing opens").
+            val key = tunSettings(st, port)
+            val keepTun = st.mode == "vpn" && tun != null && tunnelStarted && key == tunKey
+            if (!keepTun) stopTunnel()
+            killEngine()
             launchEngine(node, ip, st, port)
             waitPort(port)
-            if (st.mode == "vpn") establishTun(st, port)
+            if (st.mode == "vpn" && !keepTun) { establishTun(st, port); tunKey = key }
             Repo.setState(VState.ON)
             updateNotification(if (st.mode == "vpn") "VPN" else "127.0.0.1:$port")
-            if (st.mode == "vpn") startStats(st)
+            if (st.mode == "vpn" && !keepTun) startStats(st)
             watchNetwork(node, ip, st, port)
+            checkServer(st, port)
         } catch (t: Throwable) {
             Repo.log("ERROR: " + android.util.Log.getStackTraceString(t))
             teardown()
@@ -115,6 +126,28 @@ class AmiricVpnService : VpnService() {
             removeForeground()
             stopSelf()
         }
+    }
+
+    /** Everything the VPN interface and tun2socks are built from: if none of it changed they can stay. */
+    private fun tunSettings(st: Settings, port: Int) = listOf(
+        st.mode, st.mtu, st.vpnDns, st.vpnAddress, st.ipv6, st.blockWebrtc, st.perAppMode, st.perAppList,
+        st.httpProxyInVpn, st.engine == "xray", st.proxyUser, st.proxyPass, st.socksUdp, port, st.hevTimeouts, st.hevLog,
+    ).joinToString("|")
+
+    /** "Connected" only means the core is running: say so at once when the server itself does not answer. */
+    private fun checkServer(st: Settings, port: Int) {
+        if (st.proxyUser.isNotEmpty()) return
+        val mine = session
+        Thread {
+            fun current() = !stopping && mine == session && sessionRequest == requests
+            var ms = -1
+            var tries = 0
+            while (ms < 0 && tries < 2 && current()) { tries++; ms = Repo.probeProxy(port) }
+            if (ms < 0 && current()) {
+                Repo.log("the server does not answer through the proxy")
+                Repo.toast(L("این سرور جواب نمی‌ده؛ یه سرور دیگه انتخاب کن.", "This server is not responding; choose another one."))
+            }
+        }.start()
     }
 
     private fun resolve(host: String): String {
@@ -325,13 +358,22 @@ class AmiricVpnService : VpnService() {
     // ---------- stop ----------
     private fun teardown() {
         stopping = true
-        statsRun = false
+        stopNetworkWatch()
+        stopTunnel()
+        killEngine()
+    }
+
+    private fun stopNetworkWatch() {
         netCallback?.let { cb -> runCatching { (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(cb) } }
         netCallback = null
+    }
+
+    private fun stopTunnel() {
+        statsRun = false
         if (tunnelStarted) { runCatching { TProxyService.TProxyStopService() }; tunnelStarted = false }
         runCatching { tun?.close() }
         tun = null
-        killEngine()
+        tunKey = ""
     }
 
     @Suppress("DEPRECATION")

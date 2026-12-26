@@ -43,7 +43,7 @@ const el = (tag, props = {}, ...kids) => {
 // ---------- state ----------
 let db = { servers: [], subs: [], selected: null, settings: {}, state: 'off', engine: '', mode: '' };
 let pings = {}, delays = {}, exit = { ip: '', cc: '' }, live = -1, speed = { down: 0, up: 0 }, since = 0, note = '';
-let view = 'all', openAll = false, openSubs = new Set(), search = false, q = '', sortDelay = false, dirty = false, busy = false, page = null;
+let view = 'all', openAll = false, openSubs = new Set(), search = false, q = '', sortDelay = false, dirty = false, busy = false, page = null, justOpened = null;   // folder that was just opened or closed (animated once)
 const logs = [];
 
 const isFa = () => db.settings.language === 'fa' || (db.settings.language !== 'en' && (navigator.language || '').startsWith('fa'));
@@ -67,6 +67,8 @@ async function task(fn) {
   busy = false;
 }
 async function refreshDb() { const d = await A('db'); db = d; }
+// add configs and open "All configs" when they went there (a subscription link gets its own folder)
+async function importCfg(text) { const before = nodesOf('').length; const n = await A('import', text); await refreshDb(); if (nodesOf('').length > before) { openAll = true; justOpened = 'all'; } return n; }
 
 // ---------- dialogs / menu ----------
 function ask(title, fields, ok) {
@@ -149,10 +151,10 @@ function signal(d) {
 const testGroup = (l) => { if (l.length) runDelay(l); };
 const flagBox = (cc, icon) => el('div', { class: 'fl' }, cc ? flagImg(cc) : el('span', { html: svg(icon) }));
 function bestEl(label, fn, indent) { return el('div', { class: 'best' + (indent ? ' in' : '') + (db.state === 'connecting' ? ' dis' : ''), onclick: fn }, flagBox('', 'bolt'), el('div', { class: 't' }, label), el('i', { class: 'chev' })); }
-function groupEl(title, count, open, cc, icon, indent, fn, testFn) {
+function groupEl(title, count, open, cc, icon, indent, fn, testFn, moved) {
   return el('div', { class: 'grp' + (indent ? ' in' : ''), onclick: fn }, flagBox(cc, icon), el('div', { class: 't' }, title),
     testFn ? Object.assign(ibtn('bolt', 'bolt', L('تست پینگ همه‌ی سرورها', 'Test every server')), { onclick: (e) => { e.stopPropagation(); testFn(); } }) : null, el('span', { class: 'n' }, count),
-    el('span', { class: 'pm' }, open ? el('i', { class: 'minus' }) : el('span', { html: svg('add') })));
+    el('span', { class: 'pm' + (open ? ' open' : '') + (moved ? ' just' : '') }, el('i'), el('i')));
 }
 function subCard(sub) {
   const exp = sub.expire > 0 && sub.expire * 1000 < Date.now();
@@ -182,22 +184,29 @@ function renderList() {
     if (!flatList.length) box.append(el('p', { class: 'dim', style: 'text-align:center;padding:30px' }, L('موردی پیدا نشد.', 'Nothing found.')));
     flatList.forEach((n) => box.append(rowEl(n)));
   } else {
-    // best over everything, then one main folder "All configs" (+) -> subscriptions (+) -> servers. Everything starts closed.
+    // best over everything, then "All configs" (only what was added by hand), then every subscription as its own folder. Everything starts closed.
     box.append(bestEl(L('بهترین لوکیشن', 'Best Location'), () => connectBest(orderBy(db.servers))));
-    box.append(groupEl(L('همه‌ی کانفیگ‌ها', 'All configs'), db.servers.length, openAll, '', 'list', false, () => { openAll = !openAll; renderList(); }, () => testGroup(db.servers)));
+    // rows of a folder that was just opened slide in once
+    const add = (node, key) => { if (justOpened === key) node.classList.add('anim'); box.append(node); };
+    const toggle = (key) => { justOpened = key; if (key === 'all') openAll = !openAll; else if (openSubs.has(key)) openSubs.delete(key); else openSubs.add(key); renderList(); };
+    const manual = orderBy(nodesOf(''));
+    box.append(groupEl(L('همه‌ی کانفیگ‌ها', 'All configs'), manual.length, openAll, '', 'list', false, () => toggle('all'), () => testGroup(manual), justOpened === 'all'));
     if (openAll) {
-      const groups = db.subs.map((x) => [x.id, x.title || x.name]); if (nodesOf('').length) groups.push(['', L('دستی', 'Manual')]);
-      groups.forEach(([id, name]) => {
-        const nodes = orderBy(nodesOf(id)); const open = openSubs.has(id);
-        const fc = nodes.map((n) => flagCode(leadingFlag(n.name))).find(Boolean) || '';
-        box.append(groupEl(name, nodes.length, open, fc, 'place', true, () => { if (open) openSubs.delete(id); else openSubs.add(id); renderList(); }, () => testGroup(nodes)));
-        if (open) {
-          const sub = db.subs.find((x) => x.id === id); if (sub) box.append(subCard(sub));
-          box.append(bestEl(L('بهترین لوکیشن', 'Best Location'), () => connectBest(nodes), true));
-          nodes.forEach((n) => box.append(rowEl(n)));
-        }
-      });
+      if (!manual.length) add(el('p', { class: 'dim hint' }, L('کانفیگ‌هایی که با دکمه‌ی + اضافه کنی اینجا میان.', 'Configs you add with the + button show up here.')), 'all');
+      else add(bestEl(L('بهترین لوکیشن', 'Best Location'), () => connectBest(manual), true), 'all');
+      manual.forEach((n) => add(rowEl(n), 'all'));
     }
+    db.subs.forEach((sub) => {
+      const id = sub.id; const nodes = orderBy(nodesOf(id)); const open = openSubs.has(id);
+      const fc = nodes.map((n) => flagCode(leadingFlag(n.name))).find(Boolean) || '';
+      box.append(groupEl(sub.title || sub.name, nodes.length, open, fc, 'place', false, () => toggle(id), () => testGroup(nodes), justOpened === id));
+      if (open) {
+        add(subCard(sub), id);
+        add(bestEl(L('بهترین لوکیشن', 'Best Location'), () => connectBest(nodes), true), id);
+        nodes.forEach((n) => add(rowEl(n), id));
+      }
+    });
+    justOpened = null;
   }
   box.scrollTop = keep;
 }
@@ -247,14 +256,14 @@ const decodeB64 = ({ mime, b64 }) => new Promise((res, rej) => {
   im.onerror = () => rej(new Error(L('عکس باز نشد.', 'Could not open this picture.')));
   im.src = `data:${mime};base64,${b64}`;
 });
-const importQrText = (text) => task(async () => { const n = await A('import', text); await refreshDb(); render(); return L(`${n} سرور اضافه شد`, `${n} servers added`); });
+const importQrText = (text) => task(async () => { const n = await importCfg(text); render(); return L(`${n} سرور اضافه شد`, `${n} servers added`); });
 function scanPicture(fromClipboard) {
   return task(async () => {
     const r = await A(fromClipboard ? 'qr-clipboard-image' : 'qr-pick-image');
     if (!r) return;                                   // dialog cancelled
     const text = await decodeB64(r);
     if (!text) throw new Error(L('توی عکس QR کدی پیدا نشد.', 'No QR code found in the picture.'));
-    const n = await A('import', text); await refreshDb(); render();
+    const n = await importCfg(text); render();
     return L(`${n} سرور اضافه شد`, `${n} servers added`);
   });
 }
@@ -336,7 +345,7 @@ $('#ir').addEventListener('change', (e) => task(async () => { const route = e.ta
 $('#b-ir-info').addEventListener('click', () => message(L('عبور ایران', 'Iran bypass'), L('وقتی روشنه، دامنه‌های .ir (و با Xray + فایل‌های Geo، ترافیک ایران) مستقیم و بدون سرور می‌رن.', 'When on, .ir domains (and Iran traffic with Xray + geo files) go direct, not through the server.')));
 $('#q').addEventListener('input', (e) => { q = e.target.value.toLowerCase(); renderList(); });
 $('#b-add').addEventListener('click', (e) => { const r = e.currentTarget.getBoundingClientRect(); showMenu(r.left - 150, r.bottom, [
-  { t: L('وارد کردن از کلیپ‌بورد', 'Import from clipboard'), f: () => task(async () => { const n = await A('import', await A('clip')); await refreshDb(); render(); return L(`${n} سرور اضافه شد`, `${n} servers added`); }) },
+  { t: L('وارد کردن از کلیپ‌بورد', 'Import from clipboard'), f: () => task(async () => { const n = await importCfg(await A('clip')); render(); return L(`${n} سرور اضافه شد`, `${n} servers added`); }) },
   { t: L('اسکن QR با دوربین', 'Scan QR with camera'), f: scanCamera },
   { t: L('QR از روی عکس (فایل)', 'QR from a picture (file)'), f: () => scanPicture(false) },
   { t: L('QR از عکس کلیپ‌بورد', 'QR from clipboard picture'), f: () => scanPicture(true) },
@@ -402,12 +411,13 @@ function renderDrawer() {
 // ---------- pages ----------
 const SCHEMA = () => [
   { sec: L('عمومی', 'General'), items: [
+    { k: 'autoPing', t: 'bool', label: L('تست تأخیر واقعی خودکار هنگام ورود', 'Auto real-delay test on app start') },
     { k: 'language', t: 'select', label: L('زبان', 'Language'), o: [['auto', L('خودکار', 'Auto')], ['fa', 'فارسی'], ['en', 'English']] },
     { k: 'engine', t: 'select', label: L('هسته', 'Core'), o: [['xray', 'Xray-core'], ['singbox', 'sing-box']] },
     { k: 'mode', t: 'select', label: L('نوع اتصال', 'Connection type'), o: [['proxy', L('پروکسی سیستم', 'System proxy')], ['tun', 'TUN (' + L('کل سیستم، با sing-box', 'whole system, sing-box') + ')']] },
     { k: 'route', t: 'select', label: L('مسیریابی', 'Routing'), o: [['global', L('همه از سرور', 'Global')], ['bypass_ir', L('ایران مستقیم', 'Bypass Iran')], ['blacklist', L('لیست سیاه', 'Blacklist')]] },
     { k: 'bypassLan', t: 'bool', label: L('عبور شبکه محلی', 'Bypass LAN') }, { k: 'autoReconnect', t: 'bool', label: L('اتصال مجدد خودکار', 'Auto reconnect') },
-    { k: 'autoPing', t: 'bool', label: L('تست تأخیر واقعی خودکار هنگام ورود', 'Auto real-delay test on app start') }, { k: 'allowLan', t: 'bool', label: L('اشتراک VPN با شبکه (Share)', 'Share VPN on the local network') },
+    { k: 'allowLan', t: 'bool', label: L('اشتراک VPN با شبکه (Share)', 'Share VPN on the local network') },
     { k: 'blockWebrtc', t: 'bool', label: L('جلوگیری از نشت WebRTC و IPv6', 'Block WebRTC / IPv6 leaks') },
     { k: 'blockQuic', t: 'bool', label: L('آپلود سریع‌تر (بستن QUIC)', 'Faster upload (block QUIC)') },
   ] },
@@ -537,6 +547,6 @@ async function checkUpdate() {
 }
 (async () => {
   await refreshDb(); render();
-  if (db.settings.autoPing !== false && db.servers.length) runDelay(db.servers);
+  if (db.settings.autoPing === true && db.servers.length) runDelay(db.servers);
   setTimeout(checkUpdate, 3000); setInterval(checkUpdate, 10 * 60 * 1000);
 })();

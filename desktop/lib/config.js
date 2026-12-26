@@ -138,7 +138,7 @@ function buildSingBox(n, ip, st, rules, port, tun) {
   });
   if (st.route === 'bypass_ir') route.push({ domain_suffix: ['ir'], outbound: 'direct' });
   // hysteria2 / tuic / wireguard are UDP tunnels and carry QUIC well; TCP based protocols don't (slow uploads)
-  if (st.blockQuic !== false && !blacklist && !UDP_PROTOS.has(n.proto)) route.push({ network: 'udp', port: [443], action: 'reject' });
+  if (st.blockQuic === true && !blacklist && !UDP_PROTOS.has(n.proto)) route.push({ network: 'udp', port: [443], action: 'reject' });
 
   const level = { warning: 'warn', none: 'panic' }[st.logLevel] || st.logLevel;
   const inbounds = [{ type: 'mixed', tag: 'mixed-in', listen: st.allowLan ? '0.0.0.0' : '127.0.0.1', listen_port: port }];
@@ -228,7 +228,7 @@ function buildXray(n, ip, st, rules, port, geo) {
   if (ir) { directDomains.push('regexp:\\.ir$'); if (geo) directDomains.push('geosite:category-ir'); }
 
   const dnsServers = [];
-  if (directDomains.length) dnsServers.push({ address: st.directDns, domains: directDomains, tag: 'dns-direct' });
+  if (directDomains.length) dnsServers.push({ address: st.directDns, domains: directDomains, tag: 'dns-direct', skipFallback: true });   // foreign names must never be asked outside the tunnel
   dnsServers.push({ address: st.remoteDns, tag: 'dns-remote' });
   // second resolver for servers that cannot reach 1.1.1.1; a custom DNS is never overridden
   if (st.remoteDns === 'https://1.1.1.1/dns-query') dnsServers.push({ address: 'https://8.8.8.8/dns-query', tag: 'dns-remote' });
@@ -249,7 +249,7 @@ function buildXray(n, ip, st, rules, port, geo) {
     if (geo) xr.push({ type: 'field', ip: ['geoip:ir'], outboundTag: 'direct' });
   }
   if (blacklist) xr.push({ type: 'field', network: 'tcp,udp', outboundTag: 'direct' });
-  else if (st.blockQuic !== false) xr.push({ type: 'field', network: 'udp', port: '443', outboundTag: 'block' });
+  else if (st.blockQuic === true) xr.push({ type: 'field', network: 'udp', port: '443', outboundTag: 'block' });
 
   const outbounds = [
     xOutbound(n, ip, st),
@@ -262,8 +262,8 @@ function buildXray(n, ip, st, rules, port, geo) {
     streamSettings: { sockopt: { tcpNoDelay: true } },
   });
   return JSON.stringify({
-    log: { loglevel: st.logLevel },
-    dns: { servers: dnsServers, queryStrategy: 'UseIPv4', hosts: Object.keys(hosts).length ? hosts : undefined },
+    log: { loglevel: st.logLevel, access: 'none' },
+    dns: { servers: dnsServers, enableParallelQuery: true, serveStale: true, serveExpiredTTL: 3600, queryStrategy: 'UseIPv4', hosts: Object.keys(hosts).length ? hosts : undefined },
     policy: { levels: { 0: { handshake: 8, connIdle: 300, uplinkOnly: 2, downlinkOnly: 5, bufferSize: 512 } } },
     inbounds: [
       { tag: 'socks-in', listen: st.allowLan ? '0.0.0.0' : '127.0.0.1', port, protocol: 'socks', settings: { udp: true, auth: 'noauth', ip: st.allowLan && st.lanIp ? st.lanIp : '127.0.0.1' }, sniffing: { enabled: st.sniffing !== false, destOverride: ['http', 'tls', 'quic'], routeOnly: false } },

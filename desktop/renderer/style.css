@@ -125,7 +125,11 @@ svg.ic { width: 22px; height: 22px; fill: currentColor; display: block; }
 .grp .t, .best .t { flex: 1; min-width: 0; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .grp .n { color: var(--dim); font-size: 13px; }
 .pm { width: 26px; height: 26px; display: grid; place-items: center; color: #fff; }
-.minus { width: 16px; height: 2px; background: #fff; }
+/* "+" of a folder: the upright bar lies down to make "-" when it opens */
+.pm i { grid-area: 1 / 1; width: 16px; height: 2px; background: #fff; }
+.pm i + i { transform: rotate(90deg); }
+.pm.open i + i { transform: none; }
+.hint { font-size: 13px; padding: 4px 28px 8px; margin: 0; }
 .chev { display: block; width: 9px; height: 9px; margin: 0 8px; border-top: 2px solid var(--dim); border-right: 2px solid var(--dim); transform: rotate(45deg); }
 .lr { padding: 7px 2px 7px 28px; }
 .lr .fl { width: 38px; height: 38px; }
@@ -191,6 +195,13 @@ svg.ic { width: 22px; height: 22px; fill: currentColor; display: block; }
 #pill { transition: color .3s, border-color .3s; }
 .btn, .share-btn, .chip, .di { transition: background .15s, transform .12s; }
 .btn:active, .share-btn:active { transform: scale(.97); }
+@keyframes rowin { from { opacity: 0; transform: translateY(-8px); } }
+@keyframes toplus { from { transform: none; } }
+@keyframes tominus { from { transform: rotate(90deg); } }
+#list .anim { animation: rowin .2s ease-out; }
+.pm.just i + i { animation: toplus .22s ease-out; }
+.pm.open.just i + i { animation: tominus .22s ease-out; }
+.lr, .grp, .best { transition: background .15s; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
 
 /* connect to the fastest server */

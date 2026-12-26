@@ -78,14 +78,16 @@ fun SettingsScreen(a: Actions) {
     fun int(v: String, lo: Int, hi: Int, f: (Settings, Int) -> Settings) { v.toIntOrNull()?.let { n -> updSettings { f(it, n.coerceIn(lo, hi)) } } }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        // first option on the screen, outside the collapsible sections
+        SwitchRow(L("تست تأخیر واقعی خودکار هنگام ورود", "Auto real-delay test on app start"), L("با باز شدن برنامه تأخیر واقعی (از طریق هسته، نه پینگ TCP) همه‌ی سرورها تست می‌شه.", "Real delay (through the core, not TCP ping) is measured for every server when the app opens."), s.autoPing) { v -> updSettings { it.copy(autoPing = v) } }
+        HorizontalDivider(color = P.line)
+
         // ---------- UI ----------
         SectionHeader(L("تنظیمات رابط کاربری", "UI settings"), oUi) { oUi = !oUi }
         if (oUi) {
             SwitchRow(L("نمایش سرعت", "Enable speed display"), L("سرعت فعلی در نوتیفیکیشن نشون داده می‌شه.", "Show current speeds in the notification."), s.speedInNotif) { v -> updSettings { it.copy(speedInNotif = v) } }
             SwitchRow(L("تأیید قبل از حذف کانفیگ", "Delete config confirmation"), L("حذف سرور نیاز به تأیید دوباره داره.", "Deleting a config requires a second confirmation."), s.confirmDelete) { v -> updSettings { it.copy(confirmDelete = v) } }
             SwitchRow(L("نمایش دو ستونه", "Use two-column layout"), L("لیست سرورها در دو ستون.", "Display the profile list in two columns."), s.twoColumn) { v -> updSettings { it.copy(twoColumn = v) } }
-            SwitchRow(L("تب «همه»", "Show an All group tab"), L("سرورهای همه‌ی گروه‌ها در یک تب.", "Combine profiles from every group in one tab."), s.showAllTab) { v -> updSettings { it.copy(showAllTab = v) } }
-            SwitchRow(L("تست تأخیر واقعی خودکار هنگام ورود", "Auto real-delay test on app start"), L("با باز شدن برنامه تأخیر واقعی (از طریق هسته، نه پینگ TCP) همه‌ی سرورها تست می‌شه.", "Real delay (through the core, not TCP ping) is measured for every server when the app opens."), s.autoPing) { v -> updSettings { it.copy(autoPing = v) } }
             SwitchRow(L("رنگ پویا", "Enable dynamic color"), L("فقط اندروید ۱۲ به بالا.", "Only works on Android 12+ devices"), s.dynamicColor,
                 enabled = android.os.Build.VERSION.SDK_INT >= 31) { v -> updSettings { it.copy(dynamicColor = v) } }
             ChoiceRow(L("زبان", "Language"), s.language, listOf("auto" to L("خودکار", "Auto"), "fa" to "فارسی", "en" to "English")) { v -> updSettings { it.copy(language = v) } }
@@ -105,8 +107,8 @@ fun SettingsScreen(a: Actions) {
             SwitchRow(L("عبور LAN از VPN", "Bypass LAN in VPN mode"), L("آدرس‌های شبکه محلی مستقیم برن", "Local network addresses go direct"), s.bypassLan) { v -> updSettings { it.copy(bypassLan = v) } }
             ChoiceRow(L("آدرس رابط VPN", "VPN Interface Address"), s.vpnAddress,
                 listOf("10.10.14", "10.1.10", "172.19.0", "192.168.30", "26.26.26", "198.18.0").map { it to "$it.x" }) { v -> updSettings { it.copy(vpnAddress = v) } }
-            TextRow("VPN MTU (8500)", s.mtu.toString()) { v -> int(v, 576, 9000) { st, n -> st.copy(mtu = n) } }
-            SwitchRow(L("آپلود سریع‌تر (بستن QUIC)", "Faster upload (block QUIC)"), L("اینستا و بقیه‌ی برنامه‌ها به‌جای QUIC از TCP استفاده می‌کنن که از داخل پروکسی سریع‌تره. با اتصال بعدی اعمال می‌شه.", "Instagram and other apps use TCP instead of QUIC, which is faster through a proxy. Applies on the next connect."), s.blockQuic) { v -> updSettings { it.copy(blockQuic = v) } }
+            TextRow("VPN MTU (1500)", s.mtu.toString()) { v -> int(v, 576, 9000) { st, n -> st.copy(mtu = n) } }
+            SwitchRow(L("آپلود سریع‌تر (بستن QUIC)", "Faster upload (block QUIC)"), L("برنامه‌ها به‌جای QUIC از TCP استفاده می‌کنن. اگه برنامه‌ای باز نشد خاموشش کن. با اتصال بعدی اعمال می‌شه.", "Apps use TCP instead of QUIC. Turn it off if an app does not open. Applies on the next connect."), s.blockQuic) { v -> updSettings { it.copy(blockQuic = v) } }
             SwitchRow("Use Hev TUN", L("روشن: VPN برای کل گوشی (TUN با hev-socks5-tunnel). خاموش: فقط پروکسی محلی، بدون VPN. با اتصال بعدی اعمال می‌شه.", "On: system-wide VPN (TUN via hev-socks5-tunnel). Off: local proxy only, no VPN. Applies on the next connect."), s.mode == "vpn") { v -> updSettings { it.copy(mode = if (v) "vpn" else "proxy") } }
             SwitchRow(L("جلوگیری از نشت WebRTC و IPv6", "Block WebRTC / IPv6 leaks"), L("درخواست‌های STUN رو می‌بنده و IPv6 رو داخل تونل نگه می‌داره تا آی‌پی اصلی لو نره. تماس‌های WebRTC ممکنه از مسیر دیگه‌ای برقرار بشن.", "Blocks STUN requests and keeps IPv6 inside the tunnel so your real IP cannot leak. WebRTC calls may fall back to relays."), s.blockWebrtc) { v -> updSettings { it.copy(blockWebrtc = v) } }
             ChoiceRow("Hev TUN log level", s.hevLog, listOf("debug", "info", "warn", "error").map { it to it }) { v -> updSettings { it.copy(hevLog = v) } }

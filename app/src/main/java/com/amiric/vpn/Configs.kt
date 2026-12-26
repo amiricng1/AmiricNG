@@ -292,7 +292,9 @@ object XrayConfig {
 
         val dnsServers = mutableListOf<Any>()
         if (fake) dnsServers += "fakedns"
-        if (directDomains.isNotEmpty()) dnsServers += obj("address" to st.directDns, "domains" to directDomains, "tag" to "dns-direct")
+        if (directDomains.isNotEmpty()) dnsServers += obj("address" to st.directDns, "domains" to directDomains, "tag" to "dns-direct",
+            // only for the direct domains: without this every foreign name was asked here first, outside the VPN
+            "skipFallback" to true)
         dnsServers += obj("address" to st.remoteDns, "tag" to "dns-remote")
         // second resolver for servers that cannot reach 1.1.1.1 (e.g. Cloudflare workers); a custom DNS is never overridden
         if (st.remoteDns == "https://1.1.1.1/dns-query") dnsServers += obj("address" to "https://8.8.8.8/dns-query", "tag" to "dns-remote")
@@ -347,8 +349,11 @@ object XrayConfig {
 
         val query = if (!st.ipv6) "UseIPv4" else if (st.preferIpv6) "UseIPv6" else "UseIP"
         val cfg = obj(
-            "log" to obj("loglevel" to st.logLevel),
-            "dns" to obj("servers" to dnsServers, "queryStrategy" to query, "hosts" to hosts.ifEmpty { null }),
+            // access "none": by default Xray prints a line for every connection, and the app stores and shows each one
+            "log" to obj("loglevel" to st.logLevel, "access" to "none"),
+            "dns" to obj("servers" to dnsServers, "queryStrategy" to query, "enableParallelQuery" to true,
+                // an expired answer is used at once and refreshed in the background (up to 1 hour old)
+                "serveStale" to true, "serveExpiredTTL" to 3600, "hosts" to hosts.ifEmpty { null }),
             "fakedns" to if (fake) listOf(obj("ipPool" to "198.18.0.0/15", "poolSize" to 65535)) else null,
             // bufferSize (KB per connection): Xray's own default on phones is 4 KB (arm64) or 0 (arm32), which throttles uploads
             "policy" to obj("levels" to obj("0" to obj("handshake" to 8, "connIdle" to 300, "uplinkOnly" to 2, "downlinkOnly" to 5,

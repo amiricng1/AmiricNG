@@ -120,8 +120,16 @@ object Repo {
         }
 
         if (!settings.engineMigrated) { settings = settings.copy(engine = "xray", engineMigrated = true); save() }
-        // 1.2.5: a large TUN MTU gives much faster uploads; only the old default is raised, a custom value is kept
-        if (!settings.tunedV125) { settings = settings.copy(tunedV125 = true, mtu = if (settings.mtu == 1500) 8500 else settings.mtu); save() }
+        // 1.2.6: new defaults, applied once to saved settings too (all can be turned on again in Settings)
+        if (!settings.tunedV126) {
+            settings = settings.copy(
+                tunedV126 = true, autoPing = false, blockQuic = false,
+                routePreset = if (settings.routePreset == "bypass_ir") "global" else settings.routePreset,
+                mtu = if (settings.mtu == 8500) 1500 else settings.mtu,
+                delayConcurrent = if (settings.delayConcurrent == 8) 10 else settings.delayConcurrent,
+            )
+            save()
+        }
         // servers saved by older builds: re-read the original link so new fields (xhttp mode/extra, encryption, ...) are filled in
         runCatching {
             var changed = false
@@ -196,8 +204,12 @@ object Repo {
     // ---------- servers ----------
     private fun key(n: Node) = listOf(n.proto, n.host, n.port, n.secret, n.net, n.path, n.sni, n.service).joinToString("|")
 
+    /** The folder a server is shown in: its subscription, or "" (added by hand, the "All configs" folder). */
+    private fun folderOf(n: Node): String = if (subs.any { it.id == n.sub }) n.sub else ""
+
     private fun addNodes(list: List<Node>, sub: String): Int {
-        val seen = servers.map { key(it) }.toMutableSet()
+        // duplicates are only skipped inside the same folder: a config that is also in a subscription can still be added by hand
+        val seen = servers.filter { folderOf(it) == sub }.map { key(it) }.toMutableSet()
         var added = 0
         for (n in list) {
             if (!seen.add(key(n))) continue
@@ -216,7 +228,7 @@ object Repo {
 
     fun removeDuplicates(): Int {
         val seen = mutableSetOf<String>()
-        val dup = servers.filter { !seen.add(key(it)) }
+        val dup = servers.filter { !seen.add(folderOf(it) + "|" + key(it)) }
         servers.removeAll(dup.toSet())
         if (servers.none { it.id == selectedId }) selectedId = servers.firstOrNull()?.id ?: ""
         save()
@@ -290,7 +302,7 @@ object Repo {
         servers.removeAll { it.sub == sub.id }
         addNodes(list, sub.id)
         if (servers.none { it.id == selectedId }) {
-            selectedId = servers.firstOrNull { it.name == oldName }?.id ?: servers.firstOrNull()?.id ?: ""
+            selectedId = servers.firstOrNull { it.sub == sub.id && it.name == oldName }?.id ?: servers.firstOrNull()?.id ?: ""
         }
         save()
         return list.size
@@ -357,16 +369,16 @@ object Repo {
             delays.clear()          // a new test must not be hidden behind old real-delay numbers
             val (udp, tcp) = servers.toList().partition { isUdp(it) }
             udp.forEach { pings[it.id] = -3 }
-            pingEndpoints(tcp) { same, ms -> same.forEach { pings[it.id] = ms } }
+            pingEndpoints(tcp, early = { same, ms -> main.post { same.forEach { if (it.id !in pings) pings[it.id] = ms } } }) { same, ms -> same.forEach { pings[it.id] = ms } }
         } finally { testRuns-- }
     }
 
     /** Pings every host:port once (servers that share it share the answer); [report] runs on the caller's thread. */
-    private suspend fun pingEndpoints(list: List<Node>, report: (List<Node>, Int) -> Unit) {
+    private suspend fun pingEndpoints(list: List<Node>, early: (List<Node>, Int) -> Unit = { _, _ -> }, report: (List<Node>, Int) -> Unit) {
         coroutineScope {
             list.groupBy { endpointKey(it) }.values.forEach { same ->
                 launch {
-                    val ms = withContext(pingIo) { tcpPing(same[0].host, same[0].port) }
+                    val ms = withContext(pingIo) { tcpPing(same[0].host, same[0].port) { early(same, it) } }
                     report(same, ms)
                 }
             }
@@ -501,10 +513,11 @@ object Repo {
     } catch (e: Exception) { -1 }
 
     /** TCP connect time to the resolved IP: best of two for a live server, one retry for a silent one. -1 = no answer. */
-    private fun tcpPing(host: String, port: Int): Int {
+    private fun tcpPing(host: String, port: Int, early: (Int) -> Unit = {}): Int {
         val ip = try { resolveCached(host) } catch (e: Exception) { return -1 }
         val first = connectMs(ip, port, 1500)
-        if (first < 0) return connectMs(ip, port, 2000)
+        if (first < 0) return connectMs(ip, port, 1200)
+        early(first)        // shown at once; the second sample only refines it
         val second = connectMs(ip, port, minOf(1500, first * 2 + 200))
         return if (second < 0) first else minOf(first, second)
     }
@@ -572,7 +585,7 @@ object Repo {
 
     /** Time a request through the local proxy. The configured URL goes first; if it fails fast (blocked or reset) a fallback URL is tried,
      *  so a blocked test URL no longer marks a working server as dead. Best of two requests, so one slow packet can't ruin the number.
-     *  A dead server costs about 9 s at most. */
+     *  A dead server costs about 6.5 s at most. */
     private fun timeThroughProxy(port: Int, url: String): Int {
         val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
         fun hit(u: String, timeout: Int): Int {
@@ -583,17 +596,19 @@ object Repo {
             runCatching { conn.inputStream.use { it.readBytes() } }
             return if (code in 200..399) ((System.nanoTime() - t0) / 1_000_000).toInt() else -1
         }
-        val deadline = System.nanoTime() / 1_000_000 + 9000
+        val deadline = System.nanoTime() / 1_000_000 + 6500
         for (u in (listOf(url) + delayFallbacks).distinct()) {
             val left = (deadline - System.nanoTime() / 1_000_000).toInt()
             if (left < 1500) break
-            val first = runCatching { hit(u, minOf(6000, left)) }.getOrDefault(-1)
+            val first = runCatching { hit(u, minOf(4500, left)) }.getOrDefault(-1)
             if (first < 0) continue
-            val warm = runCatching { hit(u, 2500) }.getOrDefault(-1)
+            val warm = runCatching { hit(u, 2000) }.getOrDefault(-1)
             return if (warm >= 0) minOf(first, warm) else first
         }
         return -1
     }
+
+    fun probeProxy(port: Int): Int = runCatching { timeThroughProxy(port, settings.delayUrl) }.getOrDefault(-1)
 
     suspend fun refreshLiveDelay() {
         if (state != VState.ON || settings.proxyUser.isNotEmpty()) return
@@ -622,7 +637,7 @@ object Repo {
             pass(alive)
             // one more try for the failures: a flaky first attempt must not mark a working server as dead
             val failed = alive.filter { delays[it.id] == -1 }
-            if (failed.isNotEmpty() && failed.size < alive.size && failed.size <= 20) pass(failed)
+            if (failed.isNotEmpty() && failed.size < alive.size && failed.size <= 6) pass(failed)
         } finally { testRuns-- }
     }
 

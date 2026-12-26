@@ -38,15 +38,16 @@ data class Settings(
     // UI
     var language: String = "auto", var uiMode: String = "dark", var dynamicColor: Boolean = false,
     var speedInNotif: Boolean = false, var confirmDelete: Boolean = false, var twoColumn: Boolean = false,
-    var showAllTab: Boolean = true, var autoPing: Boolean = true, var blockWebrtc: Boolean = true,
+    var showAllTab: Boolean = true, var autoPing: Boolean = false, var blockWebrtc: Boolean = true,
     // VPN
     var mode: String = "vpn",                       // vpn | proxy
     var ipv6: Boolean = false, var preferIpv6: Boolean = false,
     var localDns: Boolean = true, var fakeDns: Boolean = false,
     var vpnDns: String = "1.1.1.1", var httpProxyInVpn: Boolean = false, var bypassLan: Boolean = true,
-    var vpnAddress: String = "10.10.14", var mtu: Int = 8500,
-    var blockQuic: Boolean = true,      // QUIC relayed through a proxy uploads slowly: make apps use TCP
-    var tunedV125: Boolean = false,     // one-time upgrade of old saved defaults
+    var vpnAddress: String = "10.10.14", var mtu: Int = 1500,
+    var blockQuic: Boolean = false,     // optional: forces apps to TCP (faster upload), but some apps then stall
+    var tunedV125: Boolean = false,
+    var tunedV126: Boolean = false,     // one-time upgrade of old saved defaults
     var hevLog: String = "warn", var hevTimeouts: String = "300,60",
     // Core
     var engine: String = "xray",                    // xray | singbox
@@ -66,9 +67,9 @@ data class Settings(
     var leastLoadSampling: Int = 2, var leastLoadTimeout: String = "30s",
     // Advanced
     var bootConnect: Boolean = false, var delayUrl: String = "https://www.gstatic.com/generate_204",
-    var delayConcurrent: Int = 8, var infoUrl: String = "https://api.ip.sb/geoip",
+    var delayConcurrent: Int = 10, var infoUrl: String = "https://api.ip.sb/geoip",
     // Routing
-    var routePreset: String = "bypass_ir",          // global | bypass_ir | blacklist
+    var routePreset: String = "global",             // global | bypass_ir | blacklist
     var domainStrategy: String = "AsIs",
     var autoReconnect: Boolean = true,
     // Per-app

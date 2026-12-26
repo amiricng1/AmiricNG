@@ -25,7 +25,8 @@ jobs:
       - name: Build tun2socks (hev-socks5-tunnel) for all ABIs
         run: |
           mkdir -p "$RUNNER_TEMP/hev" && cd "$RUNNER_TEMP/hev"
-          git clone --recursive --depth 1 --shallow-submodules https://github.com/heiher/hev-socks5-tunnel jni
+          # pinned to a release: building the newest commit put untested tunnel code into every APK
+          git clone --recursive --branch 2.21.0 --depth 1 --shallow-submodules https://github.com/heiher/hev-socks5-tunnel jni
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs"
           echo "--- hev sources (diagnostic) ---"
           JNI_C="$(find jni -name 'hev-jni.c' | head -1)"
@@ -93,6 +94,7 @@ jobs:
 
       # Release "v<VERSION>" is what installed apps look at to show "update available". Bump VERSION to publish a new one.
       - name: Publish to the GitHub release
+        if: github.ref == 'refs/heads/main'      # a test build from another branch stays an artifact only
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           V="$(tr -d '[:space:]' < VERSION)"; TAG="v$V"

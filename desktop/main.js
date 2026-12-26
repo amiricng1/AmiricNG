@@ -22,10 +22,10 @@ const userCore = () => path.join(userDir, 'core');
 const defaults = {
   servers: [], subs: [], selected: null,
   settings: {
-    engine: 'xray', mode: 'proxy', route: 'bypass_ir', port: 10808, bypassLan: true, sniffing: true, autoReconnect: true,
+    engine: 'xray', mode: 'proxy', route: 'global', port: 10808, bypassLan: true, sniffing: true, autoReconnect: true,
     remoteDns: 'https://1.1.1.1/dns-query', directDns: '8.8.8.8', dnsHosts: '', logLevel: 'warning', language: 'auto',
     delayUrl: 'https://www.gstatic.com/generate_204', infoUrl: 'https://api.ip.sb/geoip',
-    customDirect: '', customProxy: '', customBlock: '', fragment: false, mux: false, resolveOutbound: true, autoPing: true, blockWebrtc: true, allowLan: false, blockQuic: true,
+    customDirect: '', customProxy: '', customBlock: '', fragment: false, mux: false, resolveOutbound: true, autoPing: false, blockWebrtc: true, allowLan: false, blockQuic: false,
   },
 };
 let db = loadDb();
@@ -36,6 +36,12 @@ function loadDb() {
   } catch (e) { return JSON.parse(JSON.stringify(defaults)); }
 }
 const saveDb = () => { fs.mkdirSync(userDir, { recursive: true }); fs.writeFileSync(dataFile, JSON.stringify(db, null, 2)); };
+// 1.2.6: new defaults, applied once to saved settings too
+if (!db.settings.tunedV126) {
+  Object.assign(db.settings, { tunedV126: true, autoPing: false, blockQuic: false });
+  if (db.settings.route === 'bypass_ir') db.settings.route = 'global';
+  saveDb();
+}
 if (!db.settings.tunMigrated) { if (db.settings.engine === 'singbox') db.settings.mode = 'tun'; db.settings.tunMigrated = true; saveDb(); }   // one time: sing-box => TUN for existing installs
 
 let win, proc = null, state = 'off', wantOn = false, retries = 0, rt = null, trafficReq = null, quitting = false;
@@ -102,11 +108,12 @@ const connectMs = (host, port, timeout) => new Promise((res) => {
 });
 
 /** TCP connect time: best of two for a live server, one retry for a silent one. -1 = no answer. */
-async function tcpPing(host, port) {
+async function tcpPing(host, port, early) {
   let ip;
   try { ip = await resolveCached(host); } catch (e) { return -1; }
   const first = await connectMs(ip, port, 1500);
-  if (first < 0) return connectMs(ip, port, 2000);
+  if (first < 0) return connectMs(ip, port, 1200);
+  if (early) early(first);
   const second = await connectMs(ip, port, Math.min(1500, first * 2 + 200));
   return second < 0 ? first : Math.min(first, second);
 }
@@ -118,11 +125,11 @@ function endpoints(list) {
   return [...m.values()];
 }
 const PING_PARALLEL = 64;
-async function pingEndpoints(list, alive, report) {
+async function pingEndpoints(list, alive, report, early) {
   const groups = endpoints(list);
   let i = 0;
   const worker = async () => {
-    while (i < groups.length && alive()) { const same = groups[i++]; const ms = await tcpPing(same[0].host, same[0].port); if (alive()) report(same, ms); }
+    while (i < groups.length && alive()) { const same = groups[i++]; const ms = await tcpPing(same[0].host, same[0].port, early && ((v) => { if (alive()) early(same, v); })); if (alive()) report(same, ms); }
   };
   await Promise.all(Array.from({ length: Math.min(PING_PARALLEL, groups.length) }, worker));
 }
@@ -191,14 +198,14 @@ async function timeOne(proxyPort, urlStr, timeoutMs) {
   let timer;
   try { return await Promise.race([work, new Promise((r) => { timer = setTimeout(() => r(-1), timeoutMs); })]); } catch (e) { return -1; } finally { clearTimeout(timer); if (raw) raw.destroy(); }
 }
-// The configured URL first; if it fails fast (blocked/reset) a fallback URL is tried. A dead server costs about 9 s at most.
+// The configured URL first; if it fails fast (blocked/reset) a fallback URL is tried. A dead server costs about 6.5 s at most.
 const DELAY_FALLBACKS = ['http://cp.cloudflare.com/generate_204', 'https://www.gstatic.com/generate_204'];
 async function timeViaProxy(proxyPort, urlStr) {
-  const deadline = Date.now() + 9000;
+  const deadline = Date.now() + 6500;
   for (const u of new Set([urlStr, ...DELAY_FALLBACKS])) {
     const left = deadline - Date.now();
     if (left < 1500) break;
-    const ms = await timeOne(proxyPort, u, Math.min(6000, left));
+    const ms = await timeOne(proxyPort, u, Math.min(4500, left));
     if (ms >= 0) return ms;
   }
   return -1;
@@ -377,10 +384,10 @@ function watchTraffic() {
 }
 function stopTraffic() { if (trafficReq) { trafficReq.destroy(); trafficReq = null; } }
 
-async function disconnect(silent) {
+async function disconnect(silent, keepProxy) {
   wantOn = false; clearTimeout(rt); stopTraffic();
   if (proc) { const p = proc; proc = null; await new Promise((r) => { p.once('exit', r); try { p.kill(); } catch (e) { r(); } setTimeout(r, 2500); }); }
-  if (fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
+  if (!keepProxy && fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
   active = { engine: '', port: 0, httpPort: 0, mode: '' };
   setStunBlock(false);
   if (!silent) setState('off');
@@ -412,7 +419,7 @@ function onExit(p, code) {
 async function connect(manual = true) {
   const srv = db.servers.find((s) => s.id === db.selected);
   if (!srv) throw new Error('Select a server first.');
-  await disconnect(true);
+  await disconnect(true, true);      // apps must not fall back to the bare network while the server changes
   if (manual) retries = 0;
   wantOn = true; setState('connecting');
   try {
@@ -445,6 +452,7 @@ async function connect(manual = true) {
     active = { engine, port, httpPort: engine === 'xray' ? port + 1 : port, mode: tun ? 'tun' : 'proxy' };
     setStunBlock(db.settings.blockWebrtc !== false && !tun);
     if (!tun) { fs.writeFileSync(flagFile, '1'); await setSysProxy(true, active.httpPort); }
+    else if (fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
     upSince = Date.now(); setState('on'); watchTraffic();
   } catch (e) {
     await disconnect(true); setState('off'); throw e;
@@ -453,8 +461,10 @@ async function connect(manual = true) {
 
 // ---------- servers / subscriptions ----------
 const keyOf = (n) => [n.proto, n.host, n.port, n.secret, n.net, n.path, n.sni, n.service].join('|');
+// duplicates are only skipped inside the same folder ('' = added by hand): a config that is also in a subscription can still be added by hand
+const folderOf = (n) => (db.subs.some((s) => s.id === n.sub) ? n.sub : '');
 function addNodes(list, sub) {
-  const seen = new Set(db.servers.map(keyOf));
+  const seen = new Set(db.servers.filter((s) => folderOf(s) === sub).map(keyOf));
   let c = 0;
   list.forEach((n) => { if (seen.has(keyOf(n))) return; seen.add(keyOf(n)); n.sub = sub; db.servers.push(n); c++; });
   return c;
@@ -613,7 +623,8 @@ h('ping', async (ids) => {
   const gen = ++pingGen;
   const list = db.servers.filter((s) => ids.includes(s.id));
   list.filter(isUdp).forEach((n) => send('ping-result', { id: n.id, ms: -3 }));
-  await pingEndpoints(list.filter((n) => !isUdp(n)), () => gen === pingGen, (same, ms) => same.forEach((n) => send('ping-result', { id: n.id, ms })));
+  const report = (same, ms) => same.forEach((n) => send('ping-result', { id: n.id, ms }));
+  await pingEndpoints(list.filter((n) => !isUdp(n)), () => gen === pingGen, report, report);   // first sample shows at once
   return gen === pingGen;
 });
 h('real-delay', async (ids, single) => {

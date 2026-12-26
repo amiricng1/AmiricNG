@@ -1,7 +1,12 @@
 package com.amiric.vpn
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -30,7 +35,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.State
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -98,6 +103,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -206,7 +212,16 @@ fun AmiricApp(a: Actions) {
         if (drawer.isOpen) scope.launch { drawer.close() } else go("main")
     }
 
-    if (screen == "main") {
+    AnimatedContent(
+        targetState = screen,
+        transitionSpec = {
+            val dir = if (targetState == "main") -1 else 1
+            (fadeIn(tween(200)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { dir * it / 10 }) togetherWith fadeOut(tween(100))
+        },
+        modifier = Modifier.fillMaxSize().background(P.bg),
+        label = "screen",
+    ) { shown ->
+    if (shown == "main") {
         ModalNavigationDrawer(
             drawerState = drawer,
             drawerContent = {
@@ -248,7 +263,7 @@ fun AmiricApp(a: Actions) {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     IcBtn(Icons.AutoMirrored.Filled.ArrowBack, P.txt, 24) { go("main") }
                     Text(
-                        when (screen) {
+                        when (shown) {
                             "subs" -> L("اشتراک‌ها", "Subscriptions"); "perapp" -> L("تنظیمات هر برنامه", "Per-app settings")
                             "routing" -> L("تنظیمات مسیریابی", "Routing Settings"); "assets" -> L("فایل‌های دارایی", "Asset files")
                             "settings" -> L("تنظیمات", "Settings"); "logs" -> L("لاگ", "Logcat"); else -> L("درباره", "About")
@@ -259,7 +274,7 @@ fun AmiricApp(a: Actions) {
             },
         ) { pad ->
             Box(Modifier.padding(pad).fillMaxSize()) {
-                when (screen) {
+                when (shown) {
                     "subs" -> SubsScreen()
                     "perapp" -> PerAppScreen()
                     "routing" -> RoutingScreen()
@@ -271,11 +286,28 @@ fun AmiricApp(a: Actions) {
             }
         }
     }
+    }
 
     if (addSub) PromptDialog(L("افزودن سابسکریپشن", "Add subscription"), listOf(L("نام", "Name"), "URL"), listOf("", ""),
         { v -> addSub = false; task { val n = Repo.addSub(v[0], v[1]); L("$n سرور اضافه شد", "$n servers added") } }, { addSub = false })
     if (delAll) ConfirmDialog(L("همه‌ی سرورها حذف بشن؟", "Delete all servers?"),
         { Repo.servers.clear(); Repo.selectedId = ""; Repo.save(); delAll = false }, { delAll = false })
+}
+
+// Kept outside the screen so they survive a visit to Settings or the log (closed again when the app starts).
+private var openAll by mutableStateOf(false)                  // the "All configs" folder
+private var openSubs by mutableStateOf(setOf<String>())       // opened subscription folders
+private val serverList = LazyListState()                      // scroll position
+
+/** Speed and time of the running connection. Its own composable, so the 1-second tick redraws only this line. */
+@Composable
+private fun SessionLine() {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
+    val sec = ((now - Repo.since) / 1000).coerceAtLeast(0)
+    val time = if (sec >= 3600) "%d:%02d:%02d".format(sec / 3600, sec / 60 % 60, sec % 60) else "%02d:%02d".format(sec / 60, sec % 60)
+    Text("↓ ${fmtSpeed(Repo.downBps)}   ↑ ${fmtSpeed(Repo.upBps)}   $time",
+        color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, style = shadowStyle, modifier = Modifier.padding(top = 2.dp))
 }
 
 // ---------- Windscribe-style main screen ----------
@@ -291,8 +323,6 @@ private fun MainScreen(
     var view by remember { mutableStateOf("all") }          // all | fav
     var search by remember { mutableStateOf(false) }
     var q by remember { mutableStateOf("") }
-    var openAll by remember { mutableStateOf(false) }                      // the "All configs" folder - closed on start
-    var openSubs by remember { mutableStateOf(setOf<String>()) }           // opened subscription folders - none on start
     var editing by remember { mutableStateOf<Node?>(null) }
     var deleting by remember { mutableStateOf<Node?>(null) }
     var plusMenu by remember { mutableStateOf(false) }
@@ -301,7 +331,6 @@ private fun MainScreen(
     var subInfo by remember { mutableStateOf<Sub?>(null) }
     var scanner by remember { mutableStateOf(false) }
     var qrShow by remember { mutableStateOf<Pair<String, String>?>(null) }     // title to text
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val ctx = LocalContext.current
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) task { val n = QrCodec.importFromUri(ctx, uri); L("$n سرور اضافه شد", "$n servers added") }
@@ -311,21 +340,15 @@ private fun MainScreen(
         if (s == VState.ON) {
             Repo.refreshExit()
             Repo.refreshLiveDelay()
-            while (true) { now = System.currentTimeMillis(); delay(1000) }
         } else { Repo.clearExit(); Repo.liveDelay = -1 }
     }
-    val sec = if (s == VState.ON) ((now - Repo.since) / 1000).coerceAtLeast(0) else 0
-    val time = if (sec >= 3600) "%d:%02d:%02d".format(sec / 3600, sec / 60 % 60, sec % 60) else "%02d:%02d".format(sec / 60, sec % 60)
-
-    // folders: every subscription, plus "Manual" for servers that belong to none
+    // folders: "All configs" holds only what was added by hand (single or multiple configs); every subscription is its own folder
     val knownSubs = Repo.subs.map { it.id }.toSet()
     val bySub = Repo.servers.groupBy { it.sub }
     val manual = Repo.servers.filter { it.sub !in knownSubs }
-    fun nodesOf(id: String): List<Node> = if (id == "") manual else bySub[id].orEmpty()
-    val groups = buildList {
-        Repo.subs.forEach { add(it.id to it.title.ifEmpty { it.name }) }
-        if (manual.isNotEmpty()) add("" to L("دستی", "Manual"))
-    }
+    // newly added configs: open the folder they went into
+    var manualCount by remember { mutableStateOf(manual.size) }
+    LaunchedEffect(manual.size) { if (manual.size > manualCount) openAll = true; manualCount = manual.size }
     val flat = view == "fav" || q.isNotBlank()
     val flatList = if (flat) Repo.servers.filter { (view != "fav" || it.fav) && (q.isBlank() || it.name.contains(q, true) || it.host.contains(q, true)) } else emptyList()
 
@@ -367,7 +390,7 @@ private fun MainScreen(
     }
 
     // Core switch + ping/speed rows slide away when the list is scrolled down (like a collapsing toolbar).
-    val listState = rememberLazyListState()
+    val listState = serverList
     var hideTop by remember { mutableStateOf(false) }
     val nested = remember {
         object : NestedScrollConnection {
@@ -389,7 +412,8 @@ private fun MainScreen(
         val infoBg by animateColorAsState(if (flagShown) Color.Transparent else InfoNavy, tween(650), label = "infoBg")
         val tabBg by animateColorAsState(if (flagShown) Color(0xB3050912) else panelBg, tween(650), label = "tabBg")
         // ping of the selected server: live while connected, otherwise its last test result
-        val ping: Int? = if (s == VState.ON) Repo.liveDelay.takeIf { it >= 0 } else node?.let { Repo.delays[it.id] ?: Repo.pings[it.id] }
+        val tested by remember(node?.id) { derivedStateOf { node?.let { Repo.delays[it.id] ?: Repo.pings[it.id] } } }
+        val ping: Int? = if (s == VState.ON) Repo.liveDelay.takeIf { it >= 0 } else tested
         val pingTxt = when {
             ping != null && ping >= 0 -> "$ping ms"
             s == VState.ON -> "— ms"
@@ -484,8 +508,7 @@ private fun MainScreen(
                                         })
                                         IcBtn(Icons.Default.Info, Color.White.copy(alpha = 0.85f), 20) { infoDlg = true }
                                     }
-                                    if (s == VState.ON) Text("↓ ${fmtSpeed(Repo.downBps)}   ↑ ${fmtSpeed(Repo.upBps)}   $time",
-                                        color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp, style = shadowStyle, modifier = Modifier.padding(top = 2.dp))
+                                    if (s == VState.ON) SessionLine()
                                     else if (s == VState.CONNECTING) Text(Repo.note.ifEmpty { L("در حال اتصال...", "Connecting...") }, color = P.amber, fontSize = 12.sp, style = shadowStyle, modifier = Modifier.padding(top = 2.dp))
                                 }
                             }
@@ -598,7 +621,9 @@ private fun MainScreen(
                         if (flat) {
                             // favourites / search results: one flat list
                             items(flatList, key = { "f" + it.id }) { n ->
-                                LocationRow(n, n.id == Repo.selectedId, task, a, onEdit = { editing = n }, onQr = { qrOf(n) }, onDelete = { delOf(n) })
+                                Box(Modifier.animateItem()) {
+                                    LocationRow(n, n.id == Repo.selectedId, task, a, onEdit = { editing = n }, onQr = { qrOf(n) }, onDelete = { delOf(n) })
+                                }
                             }
                             if (flatList.isEmpty()) item(key = "none") {
                                 Text(L("موردی پیدا نشد.", "Nothing found."), color = P.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 30.dp))
@@ -606,26 +631,49 @@ private fun MainScreen(
                         } else {
                             // best location over every server
                             item(key = "best") { BestRow(L("بهترین لوکیشن", "Best Location"), s != VState.CONNECTING) { connectBest(Repo.servers.toList()) } }
-                            // the one main folder: All configs  (+)  -> subscriptions -> servers. Everything starts closed.
-                            item(key = "all") { GroupRow(L("همه‌ی کانفیگ‌ها", "All configs"), Repo.servers.size, openAll, "", Icons.Default.List,
-                                onPing = { testGroup(Repo.servers.toList()) }) { openAll = !openAll } }
-                            if (openAll) groups.forEach { grp ->
-                                val gid = grp.first
-                                val nodes = nodesOf(gid)
+                            // "All configs": the servers added by hand. Subscriptions follow as folders of their own. Everything starts closed.
+                            item(key = "all") { Box(Modifier.animateItem()) {
+                                GroupRow(L("همه‌ی کانفیگ‌ها", "All configs"), manual.size, openAll, "", Icons.Default.List,
+                                    onPing = { testGroup(manual) }) { openAll = !openAll }
+                            } }
+                            if (openAll) {
+                                if (manual.isEmpty()) item(key = "nomanual") {
+                                    Text(L("کانفیگ‌هایی که با دکمه‌ی + اضافه کنی اینجا میان.", "Configs you add with the + button show up here."),
+                                        color = P.dim, fontSize = 13.sp, modifier = Modifier.animateItem().padding(horizontal = 28.dp, vertical = 8.dp))
+                                } else item(key = "bmanual") { Box(Modifier.animateItem()) {
+                                    BestRow(L("بهترین لوکیشن", "Best Location"), s != VState.CONNECTING, indent = true) { connectBest(manual) }
+                                } }
+                                items(manual, key = { "n" + it.id }) { n ->
+                                    Box(Modifier.animateItem()) {
+                                        LocationRow(n, n.id == Repo.selectedId, task, a, onEdit = { editing = n }, onQr = { qrOf(n) }, onDelete = { delOf(n) })
+                                    }
+                                }
+                            }
+                            Repo.subs.forEach { sub ->
+                                val gid = sub.id
+                                val nodes = bySub[gid].orEmpty()
                                 val isOpen = gid in openSubs
                                 item(key = "g$gid") {
                                     val flag = nodes.firstNotNullOfOrNull { x -> flagCode(leadingFlag(x.name)).takeIf { it.isNotEmpty() } } ?: ""
-                                    GroupRow(grp.second, nodes.size, isOpen, flag, Icons.Default.Place, indent = true, onPing = { testGroup(nodes) }) { openSubs = if (isOpen) openSubs - gid else openSubs + gid }
+                                    Box(Modifier.animateItem()) {
+                                        GroupRow(sub.title.ifEmpty { sub.name }, nodes.size, isOpen, flag, Icons.Default.Place, onPing = { testGroup(nodes) }) {
+                                            openSubs = if (isOpen) openSubs - gid else openSubs + gid
+                                        }
+                                    }
                                 }
                                 if (isOpen) {
-                                    Repo.subs.firstOrNull { it.id == gid }?.let { sub ->
-                                        item(key = "c$gid") {
+                                    item(key = "c$gid") {
+                                        Box(Modifier.animateItem()) {
                                             SubCard(sub, onUpdate = { task { val n = Repo.updateSub(sub); L("$n سرور بروز شد", "$n servers updated") } }, onInfo = { subInfo = sub })
                                         }
                                     }
-                                    item(key = "b$gid") { BestRow(L("بهترین لوکیشن", "Best Location"), s != VState.CONNECTING, indent = true) { connectBest(nodes) } }
+                                    item(key = "b$gid") { Box(Modifier.animateItem()) {
+                                        BestRow(L("بهترین لوکیشن", "Best Location"), s != VState.CONNECTING, indent = true) { connectBest(nodes) }
+                                    } }
                                     items(nodes, key = { "n" + it.id }) { n ->
-                                        LocationRow(n, n.id == Repo.selectedId, task, a, onEdit = { editing = n }, onQr = { qrOf(n) }, onDelete = { delOf(n) })
+                                        Box(Modifier.animateItem()) {
+                                            LocationRow(n, n.id == Repo.selectedId, task, a, onEdit = { editing = n }, onQr = { qrOf(n) }, onDelete = { delOf(n) })
+                                        }
                                     }
                                 }
                             }
@@ -814,8 +862,11 @@ private fun GroupRow(title: String, count: Int, open: Boolean, cc: String, icon:
         Text(title, color = P.txt, fontSize = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 14.dp))
         if (onPing != null) IcBtn(BoltIcon, P.amber, 22, onPing)
         Text("$count", color = P.dim, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
+        // "+" turns into "-" when the folder opens
+        val turn by animateFloatAsState(if (open) 0f else 90f, tween(220), label = "folder")
         Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
-            if (open) Box(Modifier.width(16.dp).height(2.dp).background(P.txt)) else Ic(Icons.Default.Add, 26, P.txt)
+            Box(Modifier.width(16.dp).height(2.dp).background(P.txt))
+            Box(Modifier.width(16.dp).height(2.dp).graphicsLayer { rotationZ = turn }.background(P.txt))
         }
     }
 }
@@ -824,7 +875,8 @@ private fun GroupRow(title: String, count: Int, open: Boolean, cc: String, icon:
 private fun LocationRow(n: Node, selected: Boolean, task: (suspend () -> String) -> Unit, a: Actions, onEdit: () -> Unit, onQr: () -> Unit, onDelete: () -> Unit) {
     val clip = LocalClipboardManager.current
     var menu by remember { mutableStateOf(false) }
-    val delay = Repo.delays[n.id] ?: Repo.pings[n.id]
+    val tested by remember(n.id) { derivedStateOf { Repo.delays[n.id] ?: Repo.pings[n.id] } }
+    val delay = tested
     val cc = flagCode(leadingFlag(n.name))
     val fill by animateColorAsState(if (selected) Color(0x1FFFFFFF) else Color.Transparent, tween(180), label = "selFill")
     Row(
