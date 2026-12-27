@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, clipboard, dialog, shell, session, net: enet } = require('electron');
+const { app, BrowserWindow, ipcMain, clipboard, dialog, shell, session, Tray, Menu, net: enet } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -759,7 +759,7 @@ h('qr-clipboard-image', () => {
   if (img.isEmpty()) throw new Error('There is no picture in the clipboard (copy a screenshot of the QR code first).');
   return { mime: 'image/png', b64: img.toPNG().toString('base64') };
 });
-h('win', (a) => { if (a === 'min') win.minimize(); else app.quit(); });
+h('win', (a) => { if (a === 'min') win.minimize(); else win.close(); });   // close = hide to the tray (see createWindow)
 
 // ---------- lifecycle ----------
 function createWindow() {
@@ -771,6 +771,34 @@ function createWindow() {
   win.setMenu(null);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.once('ready-to-show', () => win.show());
+  // Closing the window keeps the app (and the connection) running next to the clock; "Exit" there really quits.
+  win.on('close', (e) => { if (!quitting && !loggingOff && tray) { e.preventDefault(); win.hide(); } });
+  win.on('session-end', () => { loggingOff = true; });      // never hold up a Windows shutdown
+}
+let tray = null, loggingOff = false;
+function showWindow() {
+  if (!win || win.isDestroyed()) return createWindow();
+  if (win.isMinimized()) win.restore();
+  win.show(); win.focus();
+}
+// built each time it is opened, so it follows the language chosen in the settings
+function trayMenu() {
+  const fa = db.settings.language === 'fa' || (db.settings.language !== 'en' && app.getLocale().startsWith('fa'));
+  return Menu.buildFromTemplate([
+    { label: fa ? 'باز کردن AmiricNG' : 'Open AmiricNG', click: showWindow },
+    { type: 'separator' },
+    { label: fa ? 'خروج کامل' : 'Exit', click: () => app.quit() },
+  ]);
+}
+function createTray() {
+  try {
+    const t = new Tray(path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'logo.png'));
+    t.setToolTip('AmiricNG');
+    t.on('click', showWindow);
+    t.on('double-click', showWindow);
+    t.on('right-click', () => t.popUpContextMenu(trayMenu()));
+    tray = t;
+  } catch (e) { tray = null; }      // without a tray icon, closing the window quits as before
 }
 app.whenReady().then(async () => {
   fs.mkdirSync(userDir, { recursive: true });
@@ -778,14 +806,16 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media'));
   session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media');
   if (fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
+  createTray();
   createWindow();
 });
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on('second-instance', () => { if (win) showWindow(); });   // started again while hidden in the tray
 app.on('window-all-closed', () => app.quit());
 app.whenReady().then(() => setStunBlock(false));      // clear a rule left behind by a crash
 app.on('before-quit', async (e) => {
   if (quitting) return;
   e.preventDefault(); quitting = true;
   await disconnect(true);
+  if (tray) tray.destroy();
   app.exit(0);
 });

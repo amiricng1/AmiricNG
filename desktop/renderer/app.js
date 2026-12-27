@@ -295,6 +295,8 @@ async function scanCamera() {
   tick();
 }
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#scan').hidden) $('#scan-x').click(); });
+// hidden in the tray or minimized: never leave the camera on
+document.addEventListener('visibilitychange', () => { if (document.hidden && !$('#scan').hidden) $('#scan-x').click(); });
 
 // ---------- connect to the fastest server of the current tab ----------
 function connectBest(list) {

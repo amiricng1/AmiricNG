@@ -3,6 +3,7 @@ package com.amiric.vpn
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.graphics.BitmapFactory
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -29,6 +30,8 @@ class AmiricVpnService : VpnService() {
         const val ACTION_START = "com.amiric.vpn.START"
         const val ACTION_STOP = "com.amiric.vpn.STOP"
         private const val CHANNEL = "amiric_vpn"
+        private const val NOTIF_ID = 1          // while connecting / connected
+        private const val OFF_ID = 2            // the swipeable "disconnected" one
     }
 
     private val exec = Executors.newSingleThreadExecutor()
@@ -46,6 +49,10 @@ class AmiricVpnService : VpnService() {
     private var launchedAt = 0L
     private var netCallback: ConnectivityManager.NetworkCallback? = null
     private var lastNetwork: Network? = null
+    @Volatile private var connected = false    // the notification shows the tick only while this is true
+    private var foreground = false             // guarded by "this": no update may bring a removed notification back
+    private val logoOff by lazy { BitmapFactory.decodeResource(resources, R.drawable.notif_off) }
+    private val logoOn by lazy { BitmapFactory.decodeResource(resources, R.drawable.notif_on) }
 
     override fun onCreate() {
         super.onCreate()
@@ -55,14 +62,18 @@ class AmiricVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         requests++
         if (intent?.action == ACTION_STOP) {
-            exec.execute { teardown(); Repo.setState(VState.OFF); removeForeground(); stopSelf() }
+            val request = requests
+            exec.execute { teardown(); state(VState.OFF); removeForeground(); if (request == requests) showDisconnected(); stopSelf() }
             return START_NOT_STICKY
         }
+        connected = false
+        runCatching { notifications().cancel(OFF_ID) }
         try {
             ServiceCompat.startForeground(
-                this, 1, notification(getString(R.string.app_name_short)),
+                this, NOTIF_ID, notification(getString(R.string.app_name_short)),
                 if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
             )
+            synchronized(this) { foreground = true }
         } catch (t: Throwable) {
             Repo.log("foreground start failed: $t")
         }
@@ -75,12 +86,13 @@ class AmiricVpnService : VpnService() {
 
     override fun onRevoke() {
         requests++
-        exec.execute { teardown(); Repo.setState(VState.OFF); stopSelf() }
+        exec.execute { teardown(); state(VState.OFF); removeForeground(); showDisconnected(); stopSelf() }
     }
 
     override fun onDestroy() {
+        synchronized(this) { foreground = false }
         teardown()
-        Repo.setState(VState.OFF)
+        state(VState.OFF)
         super.onDestroy()
     }
 
@@ -91,7 +103,7 @@ class AmiricVpnService : VpnService() {
         retries = 0
         session++
         sessionRequest = requests
-        Repo.setState(VState.CONNECTING)
+        state(VState.CONNECTING)
         try {
             val node = Repo.selected() ?: error(L("اول یک سرور انتخاب کن.", "Select a server first."))
             val engine = Engines.pick(node, Repo.settings.engine)
@@ -103,6 +115,7 @@ class AmiricVpnService : VpnService() {
             val port = if (st.dynamicPort) Repo.freePort() else st.port
             Repo.activePort = port
             prepareAssets()
+            updateNotification(node.name)
             Repo.log("--- ${node.name} · ${if (st.engine == "xray") "Xray" else "sing-box"} · ${st.mode} ---")
             // Switching servers: keep the VPN interface and swap only the core. Closing it sent apps to the
             // bare network for a moment, and many of them stayed stuck afterwards ("connected but nothing opens").
@@ -113,17 +126,18 @@ class AmiricVpnService : VpnService() {
             launchEngine(node, ip, st, port)
             waitPort(port)
             if (st.mode == "vpn" && !keepTun) { establishTun(st, port); tunKey = key }
-            Repo.setState(VState.ON)
-            updateNotification(if (st.mode == "vpn") "VPN" else "127.0.0.1:$port")
+            state(VState.ON)
+            updateNotification(modeLabel(st, port))
             if (st.mode == "vpn" && !keepTun) startStats(st)
             watchNetwork(node, ip, st, port)
             checkServer(st, port)
         } catch (t: Throwable) {
             Repo.log("ERROR: " + android.util.Log.getStackTraceString(t))
             teardown()
-            Repo.setState(VState.OFF)
+            state(VState.OFF)
             Repo.toast(t.message ?: t.toString())
             removeForeground()
+            if (sessionRequest == requests) showDisconnected()
             stopSelf()
         }
     }
@@ -214,21 +228,24 @@ class AmiricVpnService : VpnService() {
         if (SystemClock.elapsedRealtime() - launchedAt > 60_000) retries = 0
         while (st.autoReconnect && retries < 5) {
             retries++
-            Repo.setState(VState.CONNECTING, "$retries/5")
+            state(VState.CONNECTING, "$retries/5")
+            updateNotification(L("تلاش دوباره ", "Reconnecting ") + "$retries/5")
             try {
                 Thread.sleep(minOf(1000L * retries, 4000L))
                 if (stopping || requests != sessionRequest) return
                 killEngine()
                 launchEngine(node, ip, st, port)
                 waitPort(port)
-                Repo.setState(VState.ON)
+                state(VState.ON)
+                updateNotification(modeLabel(st, port))
                 return
             } catch (t: Throwable) { Repo.log("ERROR: $t") }
         }
         teardown()
-        Repo.setState(VState.OFF)
+        state(VState.OFF)
         Repo.toast(L("اتصال قطع شد", "Connection lost"))
         removeForeground()
+        showDisconnected()
         stopSelf()
     }
 
@@ -376,33 +393,67 @@ class AmiricVpnService : VpnService() {
         tunKey = ""
     }
 
-    @Suppress("DEPRECATION")
-    private fun removeForeground() = stopForeground(true)
+    private fun state(v: VState, note: String = "") {
+        connected = v == VState.ON
+        Repo.setState(v, note)
+    }
 
     // ---------- notification ----------
-    private fun notification(text: String): android.app.Notification {
+    private fun notifications() = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+    private fun modeLabel(st: Settings, port: Int) = if (st.mode == "vpn") "VPN" else "127.0.0.1:$port"
+
+    /** The user's logo as status bar icon and picture; a tick in the corner while connected. */
+    private fun builder(on: Boolean, status: String, text: String): NotificationCompat.Builder {
         if (Build.VERSION.SDK_INT >= 26) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "AmiricNG", NotificationManager.IMPORTANCE_LOW))
+            notifications().createNotificationChannel(NotificationChannel(CHANNEL, "AmiricNG", NotificationManager.IMPORTANCE_LOW))
         }
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(if (on) R.drawable.ic_stat_on else R.drawable.ic_stat)
+            .setLargeIcon(if (on) logoOn else logoOff)
+            .setColor(0xFF0B2A66.toInt())
+            .setContentTitle("AmiricNG · $status")
+            .setContentText(text)
+            .setContentIntent(open)
+            .setShowWhen(false)
+            .setOnlyAlertOnce(true)
+    }
+
+    private fun notification(text: String): android.app.Notification {
+        val on = connected
         val stop = PendingIntent.getService(
             this, 1, Intent(this, AmiricVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("AmiricNG")
-            .setContentText(text)
-            .setContentIntent(open)
+        return builder(on, if (on) L("متصل", "Connected") else L("در حال اتصال", "Connecting"), text)
             .addAction(R.drawable.ic_stat, L("قطع", "Disconnect"), stop)
             .setOngoing(true)
-            .setOnlyAlertOnce(true)
             .build()
     }
 
+    @Synchronized
     private fun updateNotification(text: String) {
+        if (!foreground) return
+        runCatching { notifications().notify(NOTIF_ID, notification(text)) }
+    }
+
+    @Synchronized
+    @Suppress("DEPRECATION")
+    private fun removeForeground() {
+        foreground = false
+        stopForeground(true)
+    }
+
+    /** Stays after a disconnect: the plain logo (no tick) and a button to connect again. It can be swiped away. */
+    private fun showDisconnected() {
         runCatching {
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(1, notification(text))
+            val intent = Intent(this, AmiricVpnService::class.java).setAction(ACTION_START)
+            val start = if (Build.VERSION.SDK_INT >= 26) PendingIntent.getForegroundService(this, 2, intent, PendingIntent.FLAG_IMMUTABLE)
+                else PendingIntent.getService(this, 2, intent, PendingIntent.FLAG_IMMUTABLE)
+            val n = builder(false, L("قطع", "Disconnected"), Repo.selected()?.name ?: "")
+                .addAction(R.drawable.ic_stat, L("وصل", "Connect"), start)
+                .build()
+            notifications().notify(OFF_ID, n)
         }
     }
 }

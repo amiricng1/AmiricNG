@@ -41,6 +41,7 @@ jobs:
             desktop/dist/AmiricNG-Setup-*.exe
             desktop/dist/AmiricNG-Portable-*.exe
       - name: Publish to the GitHub release
+        if: github.ref == 'refs/heads/main'      # a manual test build from another branch stays an artifact only
         shell: bash
         working-directory: .
         env: { GH_TOKEN: "${{ github.token }}" }
