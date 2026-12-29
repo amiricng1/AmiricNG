@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -98,6 +99,12 @@ fun SettingsScreen(a: Actions) {
         // ---------- VPN ----------
         SectionHeader(L("تنظیمات VPN", "VPN Settings"), oVpn) { oVpn = !oVpn }
         if (oVpn) {
+            // the window loses focus while Android's dialog is open: read the real state again when it comes back
+            val ctx = LocalContext.current
+            val focused = LocalWindowInfo.current.isWindowFocused
+            val free = remember(focused) { batteryUnrestricted(ctx) }
+            SwitchRow(L("اجرا در پس‌زمینه بدون محدودیت", "Unrestricted background use"), L("برای اینکه گوشی VPN رو نخوابونه و نوتیف‌ها برسن", "Keeps the phone from stopping the VPN, so notifications arrive"), free) { _ -> a.battery() }
+            InfoRow(L("Always-on VPN (تونل دائمی کل گوشی)", "Always-on VPN"), L("تنظیمات VPN گوشی ← چرخ‌دنده‌ی AmiricNG ← VPN همیشه روشن", "Android VPN settings → AmiricNG gear → Always-on VPN"), onClick = a.vpnSettings)
             SwitchRow("IPv6", L("افزودن آدرس و مسیر IPv6 به رابط VPN", "Add IPv6 address and routes to the VPN interface"), s.ipv6) { v -> updSettings { it.copy(ipv6 = v) } }
             SwitchRow(L("اولویت IPv6", "Prefer IPv6"), L("ترجیح IPv6 هنگام resolve کردن دامنه", "Prefer IPv6 addresses when resolving domain names"), s.preferIpv6, enabled = s.ipv6) { v -> updSettings { it.copy(preferIpv6 = v) } }
             SwitchRow(L("DNS محلی (توسط هسته)", "Enable local DNS"), L("DNS توسط ماژول DNS هسته پردازش می‌شه (برای مسیریابی ir و LAN لازمه)", "DNS processed by the core's DNS module (needed for routing bypass)"), s.localDns) { v -> updSettings { it.copy(localDns = v) } }
@@ -110,7 +117,7 @@ fun SettingsScreen(a: Actions) {
             TextRow("VPN MTU (1500)", s.mtu.toString()) { v -> int(v, 576, 9000) { st, n -> st.copy(mtu = n) } }
             SwitchRow(L("آپلود سریع‌تر (بستن QUIC)", "Faster upload (block QUIC)"), L("برنامه‌ها به‌جای QUIC از TCP استفاده می‌کنن. اگه برنامه‌ای باز نشد خاموشش کن. با اتصال بعدی اعمال می‌شه.", "Apps use TCP instead of QUIC. Turn it off if an app does not open. Applies on the next connect."), s.blockQuic) { v -> updSettings { it.copy(blockQuic = v) } }
             SwitchRow("Use Hev TUN", L("روشن: VPN برای کل گوشی (TUN با hev-socks5-tunnel). خاموش: فقط پروکسی محلی، بدون VPN. با اتصال بعدی اعمال می‌شه.", "On: system-wide VPN (TUN via hev-socks5-tunnel). Off: local proxy only, no VPN. Applies on the next connect."), s.mode == "vpn") { v -> updSettings { it.copy(mode = if (v) "vpn" else "proxy") } }
-            SwitchRow(L("جلوگیری از نشت WebRTC و IPv6", "Block WebRTC / IPv6 leaks"), L("درخواست‌های STUN رو می‌بنده و IPv6 رو داخل تونل نگه می‌داره تا آی‌پی اصلی لو نره. تماس‌های WebRTC ممکنه از مسیر دیگه‌ای برقرار بشن.", "Blocks STUN requests and keeps IPv6 inside the tunnel so your real IP cannot leak. WebRTC calls may fall back to relays."), s.blockWebrtc) { v -> updSettings { it.copy(blockWebrtc = v) } }
+            SwitchRow(L("جلوگیری از نشت WebRTC", "Block WebRTC leaks"), L("درخواست‌های STUN رو می‌بنده تا آی‌پی اصلی لو نره. تماس‌های WebRTC ممکنه از مسیر دیگه‌ای برقرار بشن.", "Blocks STUN requests so your real IP cannot leak. WebRTC calls may fall back to relays."), s.blockWebrtc) { v -> updSettings { it.copy(blockWebrtc = v) } }
             ChoiceRow("Hev TUN log level", s.hevLog, listOf("debug", "info", "warn", "error").map { it to it }) { v -> updSettings { it.copy(hevLog = v) } }
             TextRow(L("Timeout خواندن/نوشتن Hev (ثانیه؛ TCP,UDP)", "Hev TUN read/write timeout (seconds; TCP,UDP)"), s.hevTimeouts) { v -> updSettings { it.copy(hevTimeouts = v) } }
         }
@@ -174,7 +181,6 @@ fun SettingsScreen(a: Actions) {
         SectionHeader(L("تنظیمات پیشرفته", "Advanced Settings"), oAdv) { oAdv = !oAdv }
         if (oAdv) {
             SwitchRow(L("اتصال بعد از روشن شدن دستگاه", "Connect after device boot"), L("اندروید ممکنه شروع در پس‌زمینه رو محدود کنه.", "Android may restrict background starts."), s.bootConnect) { v -> updSettings { it.copy(bootConnect = v) } }
-            InfoRow(L("تنظیمات VPN سیستم", "System VPN settings"), L("برای فعال‌کردن Always-on VPN", "Open Android VPN settings to configure Always-on VPN"), onClick = a.vpnSettings)
             TextRow("Real delay test URL", s.delayUrl) { v -> updSettings { it.copy(delayUrl = v.ifEmpty { "https://www.gstatic.com/generate_204" }) } }
             TextRow("Concurrent real-delay tests", s.delayConcurrent.toString()) { v -> int(v, 1, 16) { st, n -> st.copy(delayConcurrent = n) } }
             TextRow("Current connection info test URL", s.infoUrl) { v -> updSettings { it.copy(infoUrl = v.ifEmpty { "https://api.ip.sb/geoip" }) } }
@@ -275,6 +281,7 @@ fun PerAppScreen() {
         Gap(8)
         OutlinedTextField(value = q, onValueChange = { q = it }, label = { Text(L("جستجو", "Search")) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         Gap(4)
+        if (s.perAppMode == "allow") Text(L("Google Play services هم خودکار از VPN رد می‌شه تا نوتیف‌ها برسن.", "Google Play services also goes through the VPN, so notifications arrive."), color = P.dim, fontSize = 12.sp)
         Text(L("${chosen.size} برنامه انتخاب شده. تغییرات با اتصال بعدی اعمال می‌شه.", "${chosen.size} selected. Changes apply on the next connect."), color = P.dim, fontSize = 12.sp)
         LazyColumn(Modifier.fillMaxSize()) {
             items(shown, key = { it.first }) { app ->

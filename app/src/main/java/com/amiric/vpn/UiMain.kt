@@ -120,6 +120,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextDirection
@@ -303,7 +304,9 @@ private val serverList = LazyListState()                      // scroll position
 @Composable
 private fun SessionLine() {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
+    // tick only while the window is in front: nothing to draw otherwise, and a 1-second timer costs battery
+    val focused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(focused) { while (focused) { now = System.currentTimeMillis(); delay(1000) } }
     val sec = ((now - Repo.since) / 1000).coerceAtLeast(0)
     val time = if (sec >= 3600) "%d:%02d:%02d".format(sec / 3600, sec / 60 % 60, sec % 60) else "%02d:%02d".format(sec / 60, sec % 60)
     Text("↓ ${fmtSpeed(Repo.downBps)}   ↑ ${fmtSpeed(Repo.upBps)}   $time",

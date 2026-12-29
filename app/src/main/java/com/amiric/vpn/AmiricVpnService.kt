@@ -14,6 +14,7 @@ import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -145,7 +146,7 @@ class AmiricVpnService : VpnService() {
     /** Everything the VPN interface and tun2socks are built from: if none of it changed they can stay. */
     private fun tunSettings(st: Settings, port: Int) = listOf(
         st.mode, st.mtu, st.vpnDns, st.vpnAddress, st.ipv6, st.blockWebrtc, st.perAppMode, st.perAppList,
-        st.httpProxyInVpn, st.engine == "xray", st.proxyUser, st.proxyPass, st.socksUdp, port, st.hevTimeouts, st.hevLog,
+        st.httpProxyInVpn, st.engine == "xray", st.proxyUser, st.proxyPass, st.socksUdp, port, st.hevTimeouts, st.hevLog, st.localDns,
     ).joinToString("|")
 
     /** "Connected" only means the core is running: say so at once when the server itself does not answer. */
@@ -298,8 +299,11 @@ class AmiricVpnService : VpnService() {
     }
 
     private fun establishTun(st: Settings, port: Int) {
-        val dns = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").find(st.vpnDns.trim())?.value ?: "1.1.1.1"
-        val prefix = st.vpnAddress.trim().removeSuffix(".x").removeSuffix(".").ifEmpty { "10.10.14" }
+        val custom = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").find(st.vpnDns.trim())?.value
+        val prefix = tunPrefix(st)
+        // With the default DNS the address is one inside the tunnel, so the core answers every lookup. With 1.1.1.1
+        // Android opened its own DNS-over-TLS connection to it, which some servers cannot reach: apps then stalled.
+        val dns = if (st.localDns && (custom == null || custom == "1.1.1.1")) "$prefix.2" else custom ?: "1.1.1.1"
         val b = Builder()
             .setSession("AmiricNG")
             .setMtu(st.mtu)
@@ -308,12 +312,14 @@ class AmiricVpnService : VpnService() {
             .addDnsServer(dns)
         // Android treats every VPN as metered by default, so Instagram / Telegram go into data saver: follow the real network instead
         if (Build.VERSION.SDK_INT >= 29) b.setMetered(false)
-        // IPv6 always enters the tunnel when leak protection is on (hev drops it if IPv6 is off), so the real IPv6 can never reach WebRTC/STUN
-        if (st.ipv6 || st.blockWebrtc) { b.addAddress("da26:2626::1", 126); b.addRoute("::", 0) }
+        // With no IPv6 address or route Android blocks IPv6 for tunneled apps: they use IPv4 at once and nothing leaks.
+        // Adding it while IPv6 is off sent apps' IPv6 connections to servers that often have none ("connected, nothing opens").
+        if (st.ipv6) { b.addAddress("da26:2626::1", 126); b.addRoute("::", 0) }
 
         val apps = st.perAppList.split(',').map { it.trim() }.filter { it.isNotEmpty() && it != packageName }
         if (st.perAppMode == "allow" && apps.isNotEmpty()) {
-            for (a in apps) runCatching { b.addAllowedApplication(a) }
+            // push notifications of the chosen apps arrive through Google Play services, which has no icon to pick
+            for (a in (apps + "com.google.android.gms" + "com.google.android.gsf").distinct()) runCatching { b.addAllowedApplication(a) }
         } else {
             runCatching { b.addDisallowedApplication(packageName) }   // never route our own engine through the tunnel
             if (st.perAppMode == "bypass") for (a in apps) runCatching { b.addDisallowedApplication(a) }
@@ -326,7 +332,7 @@ class AmiricVpnService : VpnService() {
         tun = fd
 
         val t = st.hevTimeouts.split(',').map { it.trim().toIntOrNull() }
-        val tcp = (t.getOrNull(0) ?: 300) * 1000
+        val tcp = (t.getOrNull(0) ?: 1800) * 1000
         val udp = (t.getOrNull(1) ?: 60) * 1000
         val sb = StringBuilder()
         sb.append("tunnel:\n  mtu: ${st.mtu}\n  ipv4: $prefix.2\n")
@@ -347,15 +353,26 @@ class AmiricVpnService : VpnService() {
 
     private fun startStats(st: Settings) {
         statsRun = true
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         Thread {
             var lastTx = 0L
             var lastRx = 0L
+            var paused = false
             while (statsRun) {
                 try {
+                    // Battery: count only while someone can see the speed (the app on screen, or the notification).
+                    // A sleeping thread does not wake the phone.
+                    if (!power.isInteractive || !(Repo.uiVisible || Repo.settings.speedInNotif)) {
+                        paused = true
+                        Thread.sleep(2000)
+                        continue
+                    }
                     val s = TProxyService.TProxyGetStats()
                     if (s != null && s.size >= 4) {
-                        val down = maxOf(0L, s[3] - lastRx)
-                        val up = maxOf(0L, s[1] - lastTx)
+                        // the first sample after a pause only sets the starting point, or it would show the whole pause as one second
+                        val down = if (paused) 0L else maxOf(0L, s[3] - lastRx)
+                        val up = if (paused) 0L else maxOf(0L, s[1] - lastTx)
+                        paused = false
                         Repo.setSpeed(down, up)
                         lastTx = s[1]; lastRx = s[3]
                         if (Repo.settings.speedInNotif) updateNotification("↓ ${speed(down)}  ↑ ${speed(up)}")

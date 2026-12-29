@@ -12,6 +12,10 @@ private val gson = GsonBuilder().setPrettyPrinting().create()
 private val parseGson = GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create()
 private fun jsonMap(s: String): Map<*, *>? =
     if (s.isBlank()) null else runCatching { parseGson.fromJson(s, Map::class.java) }.getOrNull()
+/** First three numbers of the VPN interface address: the phone is .1, the tunnel (and its DNS) is .2 */
+fun tunPrefix(st: Settings) = st.vpnAddress.trim().removeSuffix(".x").removeSuffix(".").ifEmpty { "10.10.14" }
+// Xray probes every quiet connection each 45 s, which keeps the phone's radio awake: once in 3 minutes is enough
+private val keepAliveXray = mapOf("tcpKeepAliveIdle" to 180, "tcpKeepAliveInterval" to 45)
 private fun isIp(h: String) = h.contains(':') || Regex("^[\\d.]+$").matches(h)
 private fun items(t: String) = t.split(Regex("[\\s,;]+")).filter { it.isNotBlank() }
 
@@ -73,6 +77,10 @@ object SingBoxConfig {
         }
     }
 
+    /** 3 minutes keeps quiet connections (notifications) through mobile NAT without waking the radio all the time. */
+    private fun keepAlive(n: Node, o: Map<String, Any?>): Map<String, Any?> =
+        if (n.proto in Engines.udpProtos) o else o + mapOf("tcp_keep_alive" to "3m", "tcp_keep_alive_interval" to "45s")
+
     private fun outbound(n: Node, ip: String, st: Settings): Map<String, Any?> = when (n.proto) {
         "vless" -> obj("type" to "vless", "tag" to "proxy", "server" to ip, "server_port" to n.port, "uuid" to n.secret,
             "flow" to s(n.flow), "packet_encoding" to "xudp", "tls" to tls(n, st), "transport" to transport(n))
@@ -88,7 +96,7 @@ object SingBoxConfig {
             "obfs" to if (n.xv("obfs").isNotEmpty()) obj("type" to n.xv("obfs"), "password" to n.xv("obfsPw")) else null,
             "tls" to obj("enabled" to true, "server_name" to n.sni.ifEmpty { n.host }, "insecure" to n.insecure, "alpn" to (csv(n.alpn) ?: listOf("h3"))))
         "tuic" -> obj("type" to "tuic", "tag" to "proxy", "server" to ip, "server_port" to n.port, "uuid" to n.secret, "password" to n.xv("pw"),
-            "congestion_control" to s(n.xv("cc")), "udp_relay_mode" to s(n.xv("udp")),
+            "congestion_control" to n.xv("cc").ifEmpty { "bbr" }, "udp_relay_mode" to s(n.xv("udp")),
             "tls" to obj("enabled" to true, "server_name" to n.sni.ifEmpty { n.host }, "insecure" to n.insecure, "alpn" to (csv(n.alpn) ?: listOf("h3"))))
         else -> obj("type" to "shadowsocks", "tag" to "proxy", "server" to ip, "server_port" to n.port,
             "method" to n.method, "password" to n.secret)
@@ -149,8 +157,10 @@ object SingBoxConfig {
         val blacklist = st.routePreset == "blacklist"
         val fake = st.fakeDns && st.localDns
 
+        // sing-box asks one remote resolver only, and servers behind Cloudflare workers cannot reach 1.1.1.1
+        val remote = if (st.remoteDns == "https://1.1.1.1/dns-query") "https://8.8.8.8/dns-query" else st.remoteDns
         val servers = mutableListOf<Any>(
-            dnsServer("remote", parseDns(st.remoteDns), "proxy"),
+            dnsServer("remote", parseDns(remote), "proxy"),
             dnsServer("direct", parseDns(st.directDns), null),
             obj("type" to "udp", "tag" to "bootstrap", "server" to "8.8.8.8"),
         )
@@ -178,6 +188,8 @@ object SingBoxConfig {
             route += obj("protocol" to "dns", "action" to "hijack-dns")
             route += obj("port" to listOf(53), "action" to "hijack-dns")
         }
+        // the tunnel's own DNS address serves plain DNS only: refuse the rest at once (Android probes it for DNS-over-TLS)
+        route += obj("ip_cidr" to listOf("${tunPrefix(st)}.0/30"), "action" to "reject")
         if (st.blockWebrtc) {   // STUN is how WebRTC learns your real public IP
             if (st.sniffing) route += obj("protocol" to "stun", "action" to "reject")
             route += obj("network" to "udp", "port" to listOf(3478, 5349), "action" to "reject")
@@ -203,7 +215,7 @@ object SingBoxConfig {
                 "listen_port" to port, "users" to users,
             )),
             "outbounds" to if (n.proto == "wireguard") listOf(obj("type" to "direct", "tag" to "direct"))
-                else listOf(outbound(n, ip, st), obj("type" to "direct", "tag" to "direct")),
+                else listOf(keepAlive(n, outbound(n, ip, st)), obj("type" to "direct", "tag" to "direct")),
             "endpoints" to if (n.proto == "wireguard") listOf(wgEndpoint(n, ip)) else null,
             "route" to obj("rules" to route, "final" to if (blacklist) "direct" else "proxy", "default_domain_resolver" to "bootstrap"),
         )
@@ -245,7 +257,7 @@ object XrayConfig {
             "kcpSettings" to if (net == "kcp") obj("mtu" to 1350, "tti" to 50, "uplinkCapacity" to 12, "downlinkCapacity" to 100,
                 "congestion" to false, "readBufferSize" to 2, "writeBufferSize" to 2, "seed" to s(n.xv("seed")),
                 "header" to obj("type" to n.xv("hdr").ifEmpty { "none" })) else null,
-            "sockopt" to obj("tcpNoDelay" to true, "dialerProxy" to if (frag) "fragment" else null),
+            "sockopt" to (obj("tcpNoDelay" to true, "dialerProxy" to if (frag) "fragment" else null) + keepAliveXray),
         )
     }
 
@@ -301,6 +313,10 @@ object XrayConfig {
 
         val xr = mutableListOf<Any>()
         if (st.localDns) xr += obj("type" to "field", "inboundTag" to listOf("socks-in"), "network" to "udp", "port" to "53", "outboundTag" to "dns-out")
+        // the tunnel's own DNS address serves plain DNS only: refuse the rest at once (Android probes it for DNS-over-TLS)
+        val self = listOf("${tunPrefix(st)}.0/30")
+        if (st.localDns) xr += obj("type" to "field", "inboundTag" to listOf("socks-in"), "ip" to self, "port" to "53", "outboundTag" to "dns-out")
+        xr += obj("type" to "field", "inboundTag" to listOf("socks-in"), "ip" to self, "outboundTag" to "block")
         if (directDomains.isNotEmpty()) xr += obj("type" to "field", "inboundTag" to listOf("dns-direct"), "outboundTag" to "direct")
         xr += obj("type" to "field", "inboundTag" to listOf("dns-remote"), "outboundTag" to "proxy")
         if (st.blockWebrtc) xr += obj("type" to "field", "network" to "udp", "port" to "3478,5349,19302-19309", "outboundTag" to "block")
@@ -336,7 +352,7 @@ object XrayConfig {
 
         val outbounds = mutableListOf<Any>(
             outbound(n, ip, st),
-            obj("tag" to "direct", "protocol" to "freedom", "streamSettings" to obj("sockopt" to obj("domainStrategy" to "UseIP"))),
+            obj("tag" to "direct", "protocol" to "freedom", "streamSettings" to obj("sockopt" to (obj("domainStrategy" to "UseIP") + keepAliveXray))),
             obj("tag" to "block", "protocol" to "blackhole"),
             obj("tag" to "dns-out", "protocol" to "dns"),
         )
@@ -344,7 +360,7 @@ object XrayConfig {
             "tag" to "fragment", "protocol" to "freedom",
             "settings" to obj("fragment" to obj("packets" to st.fragPackets, "length" to st.fragLength,
                 "interval" to st.fragInterval, "maxSplit" to s(st.fragMaxSplit))),
-            "streamSettings" to obj("sockopt" to obj("tcpNoDelay" to true)),
+            "streamSettings" to obj("sockopt" to (obj("tcpNoDelay" to true) + keepAliveXray)),
         )
 
         val query = if (!st.ipv6) "UseIPv4" else if (st.preferIpv6) "UseIPv6" else "UseIP"
@@ -355,8 +371,9 @@ object XrayConfig {
                 // an expired answer is used at once and refreshed in the background (up to 1 hour old)
                 "serveStale" to true, "serveExpiredTTL" to 3600, "hosts" to hosts.ifEmpty { null }),
             "fakedns" to if (fake) listOf(obj("ipPool" to "198.18.0.0/15", "poolSize" to 65535)) else null,
+            // connIdle 30 min: at 5 min, quiet connections that carry notifications were cut
             // bufferSize (KB per connection): Xray's own default on phones is 4 KB (arm64) or 0 (arm32), which throttles uploads
-            "policy" to obj("levels" to obj("0" to obj("handshake" to 8, "connIdle" to 300, "uplinkOnly" to 2, "downlinkOnly" to 5,
+            "policy" to obj("levels" to obj("0" to obj("handshake" to 8, "connIdle" to 1800, "uplinkOnly" to 2, "downlinkOnly" to 5,
                 "bufferSize" to if (android.os.Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()) 512 else 128))),
             "inbounds" to inbounds,
             "outbounds" to outbounds,

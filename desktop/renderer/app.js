@@ -420,7 +420,7 @@ const SCHEMA = () => [
     { k: 'route', t: 'select', label: L('مسیریابی', 'Routing'), o: [['global', L('همه از سرور', 'Global')], ['bypass_ir', L('ایران مستقیم', 'Bypass Iran')], ['blacklist', L('لیست سیاه', 'Blacklist')]] },
     { k: 'bypassLan', t: 'bool', label: L('عبور شبکه محلی', 'Bypass LAN') }, { k: 'autoReconnect', t: 'bool', label: L('اتصال مجدد خودکار', 'Auto reconnect') },
     { k: 'allowLan', t: 'bool', label: L('اشتراک VPN با شبکه (Share)', 'Share VPN on the local network') },
-    { k: 'blockWebrtc', t: 'bool', label: L('جلوگیری از نشت WebRTC و IPv6', 'Block WebRTC / IPv6 leaks') },
+    { k: 'blockWebrtc', t: 'bool', label: L('جلوگیری از نشت WebRTC', 'Block WebRTC leaks') },
     { k: 'blockQuic', t: 'bool', label: L('آپلود سریع‌تر (بستن QUIC)', 'Faster upload (block QUIC)') },
   ] },
   { sec: 'DNS', items: [

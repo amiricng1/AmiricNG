@@ -76,12 +76,15 @@ function sbOutbound(n, ip, st) {
       tls: { enabled: true, server_name: n.sni || n.host, insecure: !!n.insecure, alpn: csv(n.alpn) || ['h3'] },
     };
     case 'tuic': return {
-      type: 'tuic', ...common, uuid: n.secret, password: xv(n, 'pw'), congestion_control: s(xv(n, 'cc')), udp_relay_mode: s(xv(n, 'udp')),
+      type: 'tuic', ...common, uuid: n.secret, password: xv(n, 'pw'), congestion_control: xv(n, 'cc') || 'bbr', udp_relay_mode: s(xv(n, 'udp')),
       tls: { enabled: true, server_name: n.sni || n.host, insecure: !!n.insecure, alpn: csv(n.alpn) || ['h3'] },
     };
     default: return { type: 'shadowsocks', ...common, method: n.method, password: n.secret };
   }
 }
+
+// sing-box waits 5 minutes before its first keepalive; many networks drop quiet connections sooner
+const sbKeepAlive = (n, o) => (UDP_PROTOS.has(n.proto) ? o : { ...o, tcp_keep_alive: '1m', tcp_keep_alive_interval: '30s' });
 
 const sbEndpoint = (n, ip) => ({
   type: 'wireguard', tag: 'proxy', address: csv(xv(n, 'addr')) || ['10.0.0.2/32'], private_key: n.secret, mtu: parseInt(xv(n, 'mtu'), 10) || undefined,
@@ -118,7 +121,9 @@ function buildSingBox(n, ip, st, rules, port, tun) {
   const active = rules.filter((r) => r.enabled !== false);
   const hosts = hostsMap(st.dnsHosts);
   const blacklist = st.route === 'blacklist';
-  const servers = [dnsServerSb('remote', parseDns(st.remoteDns), 'proxy'), dnsServerSb('direct', parseDns(st.directDns)), { type: 'udp', tag: 'bootstrap', server: '8.8.8.8' }];
+  // sing-box asks one remote resolver only, and servers behind Cloudflare workers cannot reach 1.1.1.1
+  const remote = st.remoteDns === 'https://1.1.1.1/dns-query' ? 'https://8.8.8.8/dns-query' : st.remoteDns;
+  const servers = [dnsServerSb('remote', parseDns(remote), 'proxy'), dnsServerSb('direct', parseDns(st.directDns)), { type: 'udp', tag: 'bootstrap', server: '8.8.8.8' }];
   if (Object.keys(hosts).length) servers.push({ type: 'hosts', tag: 'hosts', predefined: hosts });
   const dnsRules = [];
   if (Object.keys(hosts).length) dnsRules.push({ domain: Object.keys(hosts), server: 'hosts' });
@@ -142,14 +147,16 @@ function buildSingBox(n, ip, st, rules, port, tun) {
 
   const level = { warning: 'warn', none: 'panic' }[st.logLevel] || st.logLevel;
   const inbounds = [{ type: 'mixed', tag: 'mixed-in', listen: st.allowLan ? '0.0.0.0' : '127.0.0.1', listen_port: port }];
-  if (tun) inbounds.unshift({ type: 'tun', tag: 'tun-in', interface_name: 'AmiricNG', address: st.blockWebrtc !== false ? ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'] : ['172.19.0.1/30'], auto_route: true, strict_route: true, stack: 'mixed', mtu: 9000 });
+  // IPv4 only: with strict_route Windows then refuses IPv6 at once, so apps use IPv4 and nothing leaks.
+  // An IPv6 address here sent apps' IPv6 connections to servers that often have none.
+  if (tun) inbounds.unshift({ type: 'tun', tag: 'tun-in', interface_name: 'AmiricNG', address: ['172.19.0.1/30'], auto_route: true, strict_route: true, stack: 'mixed', mtu: 9000 });
   const wgNode = n.proto === 'wireguard';
   return JSON.stringify({
     log: { level, timestamp: true },
     experimental: { clash_api: { external_controller: '127.0.0.1:19090' } },
     dns: { servers, rules: dnsRules, final: blacklist ? 'direct' : 'remote', strategy: 'ipv4_only' },
     inbounds,
-    outbounds: wgNode ? [{ type: 'direct', tag: 'direct' }] : [sbOutbound(n, ip, st), { type: 'direct', tag: 'direct' }],
+    outbounds: wgNode ? [{ type: 'direct', tag: 'direct' }] : [sbKeepAlive(n, sbOutbound(n, ip, st)), { type: 'direct', tag: 'direct' }],
     endpoints: wgNode ? [sbEndpoint(n, ip)] : undefined,
     route: { rules: route, final: blacklist ? 'direct' : 'proxy', default_domain_resolver: 'bootstrap', auto_detect_interface: true },
   }, null, 2);
@@ -264,7 +271,7 @@ function buildXray(n, ip, st, rules, port, geo) {
   return JSON.stringify({
     log: { loglevel: st.logLevel, access: 'none' },
     dns: { servers: dnsServers, enableParallelQuery: true, serveStale: true, serveExpiredTTL: 3600, queryStrategy: 'UseIPv4', hosts: Object.keys(hosts).length ? hosts : undefined },
-    policy: { levels: { 0: { handshake: 8, connIdle: 300, uplinkOnly: 2, downlinkOnly: 5, bufferSize: 512 } } },
+    policy: { levels: { 0: { handshake: 8, connIdle: 1800, uplinkOnly: 2, downlinkOnly: 5, bufferSize: 512 } } },
     inbounds: [
       { tag: 'socks-in', listen: st.allowLan ? '0.0.0.0' : '127.0.0.1', port, protocol: 'socks', settings: { udp: true, auth: 'noauth', ip: st.allowLan && st.lanIp ? st.lanIp : '127.0.0.1' }, sniffing: { enabled: st.sniffing !== false, destOverride: ['http', 'tls', 'quic'], routeOnly: false } },
       { tag: 'http-in', listen: st.allowLan ? '0.0.0.0' : '127.0.0.1', port: port + 1, protocol: 'http', settings: { allowTransparent: false }, sniffing: { enabled: st.sniffing !== false, destOverride: ['http', 'tls', 'quic'], routeOnly: false } },

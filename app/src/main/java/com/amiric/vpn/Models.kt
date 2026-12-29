@@ -48,7 +48,8 @@ data class Settings(
     var blockQuic: Boolean = false,     // optional: forces apps to TCP (faster upload), but some apps then stall
     var tunedV125: Boolean = false,
     var tunedV126: Boolean = false,     // one-time upgrade of old saved defaults
-    var hevLog: String = "warn", var hevTimeouts: String = "300,60",
+    var hevLog: String = "warn", var hevTimeouts: String = "1800,60",
+    var tunedV128: Boolean = false, var askedBattery: Boolean = false,
     // Core
     var engine: String = "xray",                    // xray | singbox
     var engineMigrated: Boolean = false,

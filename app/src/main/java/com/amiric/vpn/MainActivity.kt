@@ -1,11 +1,14 @@
 package com.amiric.vpn
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,8 +18,12 @@ import androidx.core.content.ContextCompat
 
 class Actions(
     val toggle: () -> Unit, val reconnect: () -> Unit, val backup: () -> Unit, val restore: () -> Unit,
-    val vpnSettings: () -> Unit, val openUrl: (String) -> Unit,
+    val vpnSettings: () -> Unit, val openUrl: (String) -> Unit, val battery: () -> Unit,
 )
+
+/** True when Android may not put the app to sleep to save battery. */
+fun batteryUnrestricted(c: Context): Boolean =
+    Build.VERSION.SDK_INT < 23 || (c.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(c.packageName)
 
 class MainActivity : ComponentActivity() {
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -38,6 +45,16 @@ class MainActivity : ComponentActivity() {
         }.onFailure { Repo.toast(L("فایل پشتیبان معتبر نیست", "Invalid backup file")) }
     }
 
+    override fun onStart() {
+        super.onStart()
+        Repo.uiVisible = true
+    }
+
+    override fun onStop() {
+        Repo.uiVisible = false
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -49,6 +66,7 @@ class MainActivity : ComponentActivity() {
             restore = { openDoc.launch(arrayOf("*/*")) },
             vpnSettings = { runCatching { startActivity(Intent(AndroidSettings.ACTION_VPN_SETTINGS)) } },
             openUrl = { u -> runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } },
+            battery = ::askBattery,
         )
         setContent { AmiricTheme { AmiricApp(actions) } }
     }
@@ -69,5 +87,19 @@ class MainActivity : ComponentActivity() {
 
     private fun startVpn() {
         ContextCompat.startForegroundService(this, Intent(this, AmiricVpnService::class.java).setAction(AmiricVpnService.ACTION_START))
+        // once: phones that save battery aggressively stop the VPN in the background, and notifications stop with it
+        if (!Repo.settings.askedBattery && Repo.settings.mode == "vpn") {
+            updSettings { it.copy(askedBattery = true) }
+            if (!batteryUnrestricted(this)) askBattery()
+        }
+    }
+
+    /** Android's own "let this app always run in the background?" dialog; the battery list if it is missing. */
+    @SuppressLint("BatteryLife")
+    private fun askBattery() {
+        if (Build.VERSION.SDK_INT < 23) return
+        val list = Intent(AndroidSettings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        val ask = Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+        runCatching { startActivity(if (batteryUnrestricted(this)) list else ask) }.onFailure { runCatching { startActivity(list) } }
     }
 }

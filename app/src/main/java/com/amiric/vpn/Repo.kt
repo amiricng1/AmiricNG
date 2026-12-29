@@ -85,6 +85,7 @@ object Repo {
     val testing: Boolean get() = testRuns > 0
     var testJob: kotlinx.coroutines.Job? = null
     var autoPingDone = false
+    @Volatile var uiVisible = false             // the app is on screen: only then is the speed counted
     var exitCountry by mutableStateOf("")
     var liveDelay by mutableStateOf(-1)
     var activeEngine by mutableStateOf("")
@@ -128,6 +129,11 @@ object Repo {
                 mtu = if (settings.mtu == 8500) 1500 else settings.mtu,
                 delayConcurrent = if (settings.delayConcurrent == 8) 10 else settings.delayConcurrent,
             )
+            save()
+        }
+        // 1.2.8: keep quiet connections (notifications) for 30 minutes instead of 5
+        if (!settings.tunedV128) {
+            settings = settings.copy(tunedV128 = true, hevTimeouts = if (settings.hevTimeouts == "300,60") "1800,60" else settings.hevTimeouts)
             save()
         }
         // servers saved by older builds: re-read the original link so new fields (xhttp mode/extra, encryption, ...) are filled in
