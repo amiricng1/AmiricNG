@@ -14,8 +14,11 @@ private fun jsonMap(s: String): Map<*, *>? =
     if (s.isBlank()) null else runCatching { parseGson.fromJson(s, Map::class.java) }.getOrNull()
 /** First three numbers of the VPN interface address: the phone is .1, the tunnel (and its DNS) is .2 */
 fun tunPrefix(st: Settings) = st.vpnAddress.trim().removeSuffix(".x").removeSuffix(".").ifEmpty { "10.10.14" }
-// Xray probes every quiet connection each 45 s, which keeps the phone's radio awake: once in 3 minutes is enough
-private val keepAliveXray = mapOf("tcpKeepAliveIdle" to 180, "tcpKeepAliveInterval" to 45)
+// Every socket that goes out over the radio:
+// - keepalive every 3 minutes (Xray's 45 s keeps the phone's radio awake)
+// - BBR, which keeps upload fast on lines that lose packets. Where the phone's kernel does not offer it to apps,
+//   Xray notes that at info level and the connection carries on with the system default.
+private val radioSockopt = mapOf("tcpKeepAliveIdle" to 180, "tcpKeepAliveInterval" to 45, "tcpcongestion" to "bbr")
 private fun isIp(h: String) = h.contains(':') || Regex("^[\\d.]+$").matches(h)
 private fun items(t: String) = t.split(Regex("[\\s,;]+")).filter { it.isNotBlank() }
 
@@ -257,7 +260,7 @@ object XrayConfig {
             "kcpSettings" to if (net == "kcp") obj("mtu" to 1350, "tti" to 50, "uplinkCapacity" to 12, "downlinkCapacity" to 100,
                 "congestion" to false, "readBufferSize" to 2, "writeBufferSize" to 2, "seed" to s(n.xv("seed")),
                 "header" to obj("type" to n.xv("hdr").ifEmpty { "none" })) else null,
-            "sockopt" to (obj("tcpNoDelay" to true, "dialerProxy" to if (frag) "fragment" else null) + keepAliveXray),
+            "sockopt" to (obj("tcpNoDelay" to true, "dialerProxy" to if (frag) "fragment" else null) + radioSockopt),
         )
     }
 
@@ -352,7 +355,7 @@ object XrayConfig {
 
         val outbounds = mutableListOf<Any>(
             outbound(n, ip, st),
-            obj("tag" to "direct", "protocol" to "freedom", "streamSettings" to obj("sockopt" to (obj("domainStrategy" to "UseIP") + keepAliveXray))),
+            obj("tag" to "direct", "protocol" to "freedom", "streamSettings" to obj("sockopt" to (obj("domainStrategy" to "UseIP") + radioSockopt))),
             obj("tag" to "block", "protocol" to "blackhole"),
             obj("tag" to "dns-out", "protocol" to "dns"),
         )
@@ -360,7 +363,7 @@ object XrayConfig {
             "tag" to "fragment", "protocol" to "freedom",
             "settings" to obj("fragment" to obj("packets" to st.fragPackets, "length" to st.fragLength,
                 "interval" to st.fragInterval, "maxSplit" to s(st.fragMaxSplit))),
-            "streamSettings" to obj("sockopt" to (obj("tcpNoDelay" to true) + keepAliveXray)),
+            "streamSettings" to obj("sockopt" to (obj("tcpNoDelay" to true) + radioSockopt)),
         )
 
         val query = if (!st.ipv6) "UseIPv4" else if (st.preferIpv6) "UseIPv6" else "UseIP"

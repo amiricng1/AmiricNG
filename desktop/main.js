@@ -25,7 +25,7 @@ const defaults = {
     engine: 'xray', mode: 'proxy', route: 'global', port: 10808, bypassLan: true, sniffing: true, autoReconnect: true,
     remoteDns: 'https://1.1.1.1/dns-query', directDns: '8.8.8.8', dnsHosts: '', logLevel: 'warning', language: 'auto',
     delayUrl: 'https://www.gstatic.com/generate_204', infoUrl: 'https://api.ip.sb/geoip',
-    customDirect: '', customProxy: '', customBlock: '', fragment: false, mux: false, resolveOutbound: true, autoPing: false, blockWebrtc: true, allowLan: false, blockQuic: false,
+    customDirect: '', customProxy: '', customBlock: '', fragment: false, mux: false, resolveOutbound: true, autoPing: false, blockWebrtc: true, allowLan: false, blockQuic: true,
   },
 };
 let db = loadDb();
@@ -42,6 +42,8 @@ if (!db.settings.tunedV126) {
   if (db.settings.route === 'bypass_ir') db.settings.route = 'global';
   saveDb();
 }
+// 1.2.9: QUIC is blocked for TCP servers (faster upload)
+if (!db.settings.tunedV129) { Object.assign(db.settings, { tunedV129: true, blockQuic: true }); saveDb(); }
 if (!db.settings.tunMigrated) { if (db.settings.engine === 'singbox') db.settings.mode = 'tun'; db.settings.tunMigrated = true; saveDb(); }   // one time: sing-box => TUN for existing installs
 
 let win, proc = null, state = 'off', wantOn = false, retries = 0, rt = null, trafficReq = null, quitting = false;

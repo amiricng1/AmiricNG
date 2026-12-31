@@ -136,6 +136,11 @@ object Repo {
             settings = settings.copy(tunedV128 = true, hevTimeouts = if (settings.hevTimeouts == "300,60") "1800,60" else settings.hevTimeouts)
             save()
         }
+        // 1.2.9: QUIC is blocked for TCP servers (faster upload); can be turned off again in Settings
+        if (!settings.tunedV129) {
+            settings = settings.copy(tunedV129 = true, blockQuic = true)
+            save()
+        }
         // servers saved by older builds: re-read the original link so new fields (xhttp mode/extra, encryption, ...) are filled in
         runCatching {
             var changed = false

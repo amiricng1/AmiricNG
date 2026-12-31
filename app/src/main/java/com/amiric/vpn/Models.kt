@@ -45,11 +45,12 @@ data class Settings(
     var localDns: Boolean = true, var fakeDns: Boolean = false,
     var vpnDns: String = "1.1.1.1", var httpProxyInVpn: Boolean = false, var bypassLan: Boolean = true,
     var vpnAddress: String = "10.10.14", var mtu: Int = 1500,
-    var blockQuic: Boolean = false,     // optional: forces apps to TCP (faster upload), but some apps then stall
+    var blockQuic: Boolean = true,      // apps use TCP, much faster than QUIC carried inside a TCP proxy
     var tunedV125: Boolean = false,
     var tunedV126: Boolean = false,     // one-time upgrade of old saved defaults
     var hevLog: String = "warn", var hevTimeouts: String = "1800,60",
     var tunedV128: Boolean = false, var askedBattery: Boolean = false,
+    var tunedV129: Boolean = false,
     // Core
     var engine: String = "xray",                    // xray | singbox
     var engineMigrated: Boolean = false,
