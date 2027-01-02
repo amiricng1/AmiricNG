@@ -6,6 +6,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -79,6 +85,9 @@ fun ConfigsScreen(a: Actions, nav: Nav) {
     var delAll by remember { mutableStateOf(false) }
     var addSub by remember { mutableStateOf(false) }
     var subInfo by remember { mutableStateOf<Sub?>(null) }
+    var subMenu by remember { mutableStateOf<Sub?>(null) }
+    var subEdit by remember { mutableStateOf<Sub?>(null) }
+    var subDel by remember { mutableStateOf<Sub?>(null) }
     var scanner by remember { mutableStateOf(false) }
     var qrShow by remember { mutableStateOf<Pair<String, String>?>(null) }     // title to text
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -193,7 +202,7 @@ fun ConfigsScreen(a: Actions, nav: Nav) {
                     item(key = "g$gid") {
                         val flag = nodes.firstNotNullOfOrNull { x -> flagCode(leadingFlag(x.name)).takeIf { it.isNotEmpty() } } ?: ""
                         Box(Modifier.animateItem()) {
-                            FolderRow(sub.title.ifEmpty { sub.name }, L("اشتراک", "Subscription", "Подписка", "订阅"), flag, GlobeIcon, P.accent, isOpen, count = nodes.size, onPing = { testGroup(nodes) }) {
+                            FolderRow(sub.title.ifEmpty { sub.name }, L("اشتراک", "Subscription", "Подписка", "订阅"), flag, GlobeIcon, P.accent, isOpen, count = nodes.size, onPing = { testGroup(nodes) }, onLong = { subMenu = sub }) {
                                 openSubs = if (isOpen) openSubs - gid else openSubs + gid
                             }
                         }
@@ -245,6 +254,24 @@ fun ConfigsScreen(a: Actions, nav: Nav) {
             onClose = { subInfo = null },
         )
     }
+    subMenu?.let { sub ->
+        val title = sub.title.ifEmpty { sub.name }
+        val nodes = bySub[sub.id].orEmpty()
+        GlassMenu(title, L("${nodes.size} سرور", "${nodes.size} servers", "Серверов: ${nodes.size}", "${nodes.size} 个服务器"), listOf(
+            MenuAction(BoltIcon, L("پینگ‌گیری", "Ping", "Пинг", "测试延迟")) { testGroup(nodes) },
+            MenuAction(Icons.Default.Refresh, L("بروزرسانی", "Update", "Обновить", "更新")) { nav.scope.say { updated(Repo.updateSub(sub)) } },
+            MenuAction(Icons.Default.Edit, L("ویرایش", "Edit", "Изменить", "编辑")) { subEdit = sub },
+            MenuAction(CopyIcon, L("کپی لینک", "Copy link", "Копировать ссылку", "复制链接")) { clip.setText(AnnotatedString(sub.url)); Repo.toast(copied()) },
+            MenuAction(QrIcon, L("کد QR", "QR code", "QR-код", "二维码")) { qrShow = title to sub.url },
+            MenuAction(Icons.Default.Delete, L("حذف", "Delete", "Удалить", "删除"), danger = true) { subDel = sub },
+        )) { subMenu = null }
+    }
+    subEdit?.let { sub ->
+        PromptDialog(L("ویرایش اشتراک", "Edit subscription", "Изменить подписку", "编辑订阅"), listOf(L("نام", "Name", "Название", "名称"), "URL"), listOf(sub.name, sub.url),
+            { v -> val i = Repo.subs.indexOf(sub); if (i >= 0) { Repo.subs[i] = sub.copy(name = v[0].ifEmpty { sub.name }, url = v[1].ifEmpty { sub.url }); Repo.save() }; subEdit = null },
+            { subEdit = null })
+    }
+    subDel?.let { sub -> ConfirmDialog(L("این اشتراک و سرورهاش حذف بشه؟", "Delete this subscription and its servers?", "Удалить подписку и её серверы?", "删除此订阅及其节点？"), { Repo.removeSub(sub); subDel = null }, { subDel = null }) }
     if (scanner) QrScannerDialog(
         onResult = { text -> scanner = false; nav.scope.say { added(Repo.importText(text)) } },
         onGallery = { scanner = false; pickImage.launch("image/*") },
@@ -302,13 +329,16 @@ private fun SubCard(sub: Sub, onUpdate: () -> Unit, onInfo: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderRow(
     title: String, sub: String, cc: String, icon: ImageVector, tint: Color, open: Boolean?, count: Int = -1, selected: Boolean = false,
-    onPing: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}, onClick: () -> Unit,
+    onPing: (() -> Unit)? = null, onLong: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}, onClick: () -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
+    val long: (() -> Unit)? = onLong?.let { open -> { haptic.performHapticFeedback(HapticFeedbackType.LongPress); open() } }
     GlassCard {
-        Row(Modifier.fillMaxWidth().background(if (selected) tint.copy(alpha = 0.16f) else Color.Transparent).clickable(onClick = onClick)
+        Row(Modifier.fillMaxWidth().background(if (selected) tint.copy(alpha = 0.16f) else Color.Transparent).combinedClickable(onClick = onClick, onLongClick = long)
             .padding(start = 12.dp, end = 10.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(42.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
                 Ic(icon, 22, tint)
@@ -342,10 +372,12 @@ private fun BestInFolder(onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ServerRow(n: Node, a: Actions, nav: Nav, onEdit: () -> Unit, onQr: () -> Unit, onDelete: () -> Unit) {
     val clip = LocalClipboardManager.current
     var menu by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
     val selected = n.id == Repo.selectedId
     val tested by remember(n.id) { derivedStateOf { Repo.delays[n.id] ?: Repo.pings[n.id] } }
     val delay = tested
@@ -354,7 +386,8 @@ private fun ServerRow(n: Node, a: Actions, nav: Nav, onEdit: () -> Unit, onQr: (
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp).glass(P, 18.dp).background(fill)
             .border(1.dp, if (selected) P.accent.copy(alpha = 0.7f) else Color.Transparent, shape)
-            .clickable { Repo.selectedId = n.id; Repo.save(); a.reconnect() }.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+            .combinedClickable(onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = true }) { Repo.selectedId = n.id; Repo.save(); a.reconnect() }
+            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FlagBadge(flagCode(leadingFlag(n.name)), 36)
@@ -368,17 +401,15 @@ private fun ServerRow(n: Node, a: Actions, nav: Nav, onEdit: () -> Unit, onQr: (
             Text(when { delay == -3 -> "UDP"; delay < 0 -> "timeout"; else -> "$delay ms" }, color = col, fontSize = 11.sp, style = ltr)
         }
         IcBtn(if (n.fav) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (n.fav) P.red else P.dim, 19) { Repo.replaceNode(n, n.copy(fav = !n.fav)) }
-        Box {
-            IcBtn(Icons.Default.MoreVert, P.dim, 19) { menu = true }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                Item(L("ویرایش", "Edit", "Изменить", "编辑")) { menu = false; onEdit() }
-                Item(L("کپی لینک", "Copy link", "Копировать ссылку", "复制链接")) { menu = false; clip.setText(AnnotatedString(n.toLink())); Repo.toast(copied()) }
-                Item(L("کد QR", "QR code", "QR-код", "二维码")) { menu = false; onQr() }
-                Item(L("تست تأخیر واقعی", "Real delay test", "Реальная задержка", "真实延迟测试")) {
-                    menu = false; nav.scope.say { val ms = Repo.realDelay(n); Repo.delays[n.id] = ms; if (ms < 0) "timeout" else "$ms ms" }
-                }
-                Item(L("حذف", "Delete", "Удалить", "删除")) { menu = false; onDelete() }
-            }
-        }
+        IcBtn(Icons.Default.MoreVert, P.dim, 19) { menu = true }
     }
+    if (menu) GlassMenu(stripFlags(n.name).ifEmpty { n.host }, "${n.proto.uppercase()} · ${n.host}:${n.port}", listOf(
+        MenuAction(BoltIcon, L("پینگ‌گیری", "Ping", "Пинг", "测试延迟")) {
+            nav.scope.say { val ms = Repo.realDelay(n); Repo.delays[n.id] = ms; if (ms < 0) "timeout" else "$ms ms" }
+        },
+        MenuAction(Icons.Default.Edit, L("ویرایش", "Edit", "Изменить", "编辑")) { onEdit() },
+        MenuAction(CopyIcon, L("کپی لینک", "Copy link", "Копировать ссылку", "复制链接")) { clip.setText(AnnotatedString(n.toLink())); Repo.toast(copied()) },
+        MenuAction(QrIcon, L("کد QR", "QR code", "QR-код", "二维码")) { onQr() },
+        MenuAction(Icons.Default.Delete, L("حذف", "Delete", "Удалить", "删除"), danger = true) { onDelete() },
+    )) { menu = false }
 }

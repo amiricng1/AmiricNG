@@ -51,13 +51,13 @@ fun ToolsScreen(a: Actions, nav: Nav) {
     val p = P
     val tints = listOf(p.accent, p.green, p.amber, p.accent2, p.red)
     val tools = listOf(
+        Tool(Icons.Default.Refresh, L("اشتراک‌ها", "Subscriptions", "Подписки", "订阅"), L("افزودن، بروزرسانی و حذف", "Add, update and remove", "Добавить, обновить, удалить", "添加、更新、删除"), 2) { nav.open("subs") },
         Tool(GaugeIcon, L("تست سرعت", "Speed test", "Тест скорости", "速度测试"), L("سرعت دانلود هر مسیر رو اندازه بگیر", "Measure the download speed of each route", "Скорость загрузки каждого маршрута", "测量每条线路的下载速度"), 0) { nav.open("speed") },
         Tool(Icons.Default.Search, L("اسکنر SNI", "SNI scanner", "Сканер SNI", "SNI 扫描"), L("ببین خط شما کدوم SNI رو رد می‌کنه", "See which SNI your line lets through", "Какие SNI пропускает ваш провайдер", "查看你的网络放行哪些 SNI"), 1) { nav.open("sni") },
         Tool(Icons.Default.AddCircle, L("ساخت کانفیگ", "Config builder", "Конструктор", "配置生成"), L("کانفیگ رایگان Cloudflare WARP", "A free Cloudflare WARP config", "Бесплатный конфиг Cloudflare WARP", "免费的 Cloudflare WARP 配置"), 2) { nav.open("builder") },
         Tool(ShieldIcon, L("عیب‌یابی", "Health check", "Диагностика", "故障检测"), L("وصله ولی باز نمی‌کنه؟ مرحله‌به‌مرحله چک کن", "Connected but nothing loads? Check step by step", "Подключено, но не грузит? Проверим по шагам", "连上但打不开？逐步检查"), 3) { nav.open("health") },
         Tool(Icons.Default.DateRange, L("مصرف", "Data usage", "Трафик", "流量统计"), L("امروز، این ماه و ۷ روز اخیر", "Today, this month and the last 7 days", "Сегодня, месяц и 7 дней", "今日、本月和最近 7 天"), 0) { nav.open("usage") },
         Tool(Icons.Default.Menu, L("برنامه‌ها", "Per-app", "Приложения", "分应用代理"), L("کدوم برنامه از VPN رد بشه", "Choose which apps use the VPN", "Какие приложения идут через VPN", "选择哪些应用走 VPN"), 1) { nav.open("perapp") },
-        Tool(Icons.Default.Refresh, L("اشتراک‌ها", "Subscriptions", "Подписки", "订阅"), L("افزودن، بروزرسانی و حذف", "Add, update and remove", "Добавить, обновить, удалить", "添加、更新、删除"), 2) { nav.open("subs") },
         Tool(Icons.Default.Share, L("مسیریابی", "Routing", "Маршрутизация", "路由"), L("چی مستقیم بره و چی از سرور", "What goes direct and what through the server", "Что напрямую, а что через сервер", "哪些直连，哪些走代理"), 3) { nav.open("routing") },
         Tool(Icons.Default.LocationOn, L("فایل‌های Geo", "Geo files", "Гео-файлы", "Geo 文件"), L("فهرست سایت‌ها و IPهای هر کشور", "Lists of sites and IPs per country", "Списки сайтов и IP по странам", "按国家划分的域名与 IP 列表"), 0) { nav.open("assets") },
         Tool(Icons.Default.Info, L("گزارش‌ها", "Logs", "Журнал", "日志"), L("پیام‌های هسته و برنامه", "Messages of the core and the app", "Сообщения ядра и приложения", "内核与应用日志"), 1) { nav.open("logs") },

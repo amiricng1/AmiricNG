@@ -96,7 +96,7 @@ private fun TopLine(nav: Nav) {
     val tick = Repo.usageTick
     val today = remember(tick) { Repo.usageDay(0) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.logo), null, Modifier.size(34.dp))
+        AppLogo(Modifier.size(34.dp))
         Text("AmiricNG", color = P.txt, fontSize = 21.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 9.dp).weight(1f))
         Row(Modifier.squish { nav.open("usage") }.glass(P, 18.dp).padding(horizontal = 13.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(L("امروز", "Today", "Сегодня", "今日"), color = P.dim, fontSize = 12.sp)

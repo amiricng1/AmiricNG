@@ -281,7 +281,7 @@ fun AboutScreen(a: Actions) {
     val privacy = L("سیاست حریم خصوصی", "Privacy policy", "Конфиденциальность", "隐私政策")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Image(androidx.compose.ui.res.painterResource(R.drawable.logo), null, Modifier.size(100.dp))
+            AppLogo(Modifier.size(100.dp))
             Text("AmiricNG", color = P.txt, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text("v${Repo.appVersion()} · com.amiric.vpn", color = P.dim, fontSize = 13.sp, style = ltr)
         }

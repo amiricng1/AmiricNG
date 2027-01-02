@@ -402,6 +402,8 @@ private fun icon(name: String, path: String): ImageVector =
     ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
         .addPath(pathData = PathParser().parsePathString(path).toNodes(), fill = SolidColor(Color.Black)).build()
 
+val CopyIcon by lazy { icon("Copy", "M8 2h12v14H8zm2 2v10h8V4zM4 6h2v14h10v2H4z") }
+val QrIcon by lazy { icon("Qr", "M3 3h8v8H3zm2 2v4h4V5zM13 3h8v8h-8zm2 2v4h4V5zM3 13h8v8H3zm2 2v4h4v-4zM13 13h3v3h-3zM18 13h3v3h-3zM13 18h3v3h-3zM18 18h3v3h-3z") }
 val BackIcon by lazy { icon("Back", "M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z") }
 val ShieldIcon by lazy { icon("Shield", "M12 2L4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5zM12 4.1l6 2.3V11c0 3.9-2.5 7.5-6 8.9-3.500-1.400-6-5-6-8.900V6.4z") }
 val GlobeIcon by lazy { icon("Globe", "M12 2a10 10 0 100 20 10 10 0 000-20zm7 6h-3c-.3-1.4-.8-2.700-1.400-3.700A8 8 0 0119 8zM12 4c.8 1.100 1.500 2.500 1.900 4h-3.800c.4-1.500 1.100-2.900 1.900-4zM4.300 14a8 8 0 010-4h3.4a16 16 0 000 4zM5 16h3c.3 1.4.8 2.700 1.400 3.700A8 8 0 015 16zM8 8H5a8 8 0 014.400-3.700C8.800 5.300 8.300 6.600 8 8zM12 20c-.8-1.100-1.500-2.500-1.900-4h3.800c-.4 1.500-1.100 2.900-1.900 4zM14.300 14H9.700a14 14 0 010-4h4.600a14 14 0 010 4zM14.600 19.700c.6-1 1.100-2.300 1.400-3.700h3a8 8 0 01-4.400 3.700zM16.300 14a16 16 0 000-4h3.400a8 8 0 010 4z") }
