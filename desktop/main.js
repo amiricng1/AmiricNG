@@ -9,7 +9,7 @@ const dns = require('dns');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { parseLink, parseSubscription } = require('./lib/parser');
-const { buildSingBox, buildXray, supports, pick, UDP_PROTOS } = require('./lib/config');
+const { buildSingBox, buildBridge, buildXray, supports, pick, UDP_PROTOS } = require('./lib/config');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -355,10 +355,34 @@ function ensureFirewall(bin) {          // the app runs as administrator, so thi
   if (process.platform !== 'win32' || fwDone.has(bin)) return;
   fwDone.add(bin);
   const name = 'AmiricNG ' + path.basename(bin);
-  execFile('netsh', ['advfirewall', 'firewall', 'delete', 'rule', `name=${name}`], { windowsHide: true }, () => {
+  // a "block" rule that Windows made from a cancelled prompt wins over "allow": remove every rule of this program first
+  execFile('netsh', ['advfirewall', 'firewall', 'delete', 'rule', 'name=all', 'dir=in', `program=${bin}`], { windowsHide: true }, () => {
     execFile('netsh', ['advfirewall', 'firewall', 'add', 'rule', `name=${name}`, 'dir=in', 'action=allow', `program=${bin}`, 'enable=yes', 'profile=any', 'protocol=any'], { windowsHide: true },
       (e) => { if (e) log('firewall rule failed: ' + e.message); });
   });
+}
+
+// Windows hotspot: Internet Connection Sharing from the TUN adapter to the hotspot adapter.
+function ics(on) {
+  if (process.platform !== 'win32') return Promise.resolve('');
+  const ps = String.raw`$ErrorActionPreference='Stop'
+$m=New-Object -ComObject HNetCfg.HNetShare
+$all=@($m.EnumEveryConnection | % { [pscustomobject]@{c=$_; p=$m.NetConnectionProps.Invoke($_); s=$m.INetSharingConfigurationForINetConnection.Invoke($_)} })
+$all | ? { $_.s.SharingEnabled } | % { $_.s.DisableSharing() }
+if ('${on ? 1 : 0}' -eq '1') {
+  $pub=$all | ? { $_.p.Name -eq 'AmiricNG' } | select -First 1
+  $prv=$all | ? { $_.p.DeviceName -like '*Wi-Fi Direct Virtual*' -and $_.p.Status -eq 2 } | select -First 1
+  if (!$pub) { 'NOTUN'; exit }
+  if (!$prv) { 'NOHOTSPOT'; exit }
+  $pub.s.EnableSharing(0); $prv.s.EnableSharing(1); 'OK'
+}`;
+  return new Promise((res) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, timeout: 30000 },
+    (e, out) => { if (e) log('hotspot sharing failed: ' + e.message); res(e ? 'ERR' : String(out).trim()); }));
+}
+let icsOn = false, bridge = null;
+async function waitAdapter() {
+  for (let i = 0; i < 40; i++) { if (os.networkInterfaces().AmiricNG) return; await new Promise((r) => setTimeout(r, 250)); }
+  throw new Error('The AmiricNG network adapter was not created. Check the logs.');
 }
 
 // System-proxy mode cannot stop a browser's WebRTC from sending UDP/STUN straight out, so block the usual STUN ports while connected.
@@ -388,6 +412,8 @@ function stopTraffic() { if (trafficReq) { trafficReq.destroy(); trafficReq = nu
 
 async function disconnect(silent, keepProxy) {
   wantOn = false; clearTimeout(rt); stopTraffic();
+  if (icsOn) { icsOn = false; await ics(false); }
+  if (bridge) { const b = bridge; bridge = null; await new Promise((r) => { b.once('exit', r); try { b.kill(); } catch (e) { r(); } setTimeout(r, 2500); }); }
   if (proc) { const p = proc; proc = null; await new Promise((r) => { p.once('exit', r); try { p.kill(); } catch (e) { r(); } setTimeout(r, 2500); }); }
   if (!keepProxy && fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
   active = { engine: '', port: 0, httpPort: 0, mode: '' };
@@ -407,6 +433,7 @@ function scheduleReconnect() {
 function onExit(p, code) {
   if (proc !== p) return;
   proc = null; stopTraffic();
+  if (bridge) { const b = bridge; bridge = null; b.kill(); }
   log('core exited (code ' + code + ')');
   const was = state === 'on';
   (fs.existsSync(flagFile) ? setSysProxy(false).then(() => fs.rmSync(flagFile, { force: true })) : Promise.resolve()).then(() => {
@@ -429,9 +456,11 @@ async function connect(manual = true) {
     let engine = pick(srv, st.engine);
     if (!engine) throw new Error(`Unsupported protocol/transport: ${srv.proto}/${srv.net}`);
     let tun = st.mode === 'tun';
+    let viaXray = false;
     if (tun && engine !== 'singbox') {
       if (supports('singbox', srv)) engine = 'singbox';
-      else { tun = false; log('TUN needs sing-box which cannot run this server: using the system proxy instead'); }
+      else if (coreExe('singbox')) { viaXray = true; }
+      else throw new Error('TUN needs sing-box. Open Settings > Update cores.');
     }
     if (engine !== st.engine) log(`core switched automatically to ${engine}`);
     const bin = coreExe(engine);
@@ -451,11 +480,21 @@ async function connect(manual = true) {
     const onData = (d) => stripAnsi(d.toString()).split(/\r?\n/).filter(Boolean).forEach(log);
     p.stdout.on('data', onData); p.stderr.on('data', onData);
     await waitPort(port, p, 20000);
+    if (viaXray) {
+      const sb = coreExe('singbox'); await ensureWintun(path.dirname(sb));
+      const bp = path.join(userDir, 'tun.json'); fs.writeFileSync(bp, buildBridge(ip, st, port, path.basename(bin)));
+      const b = spawn(sb, ['run', '-c', bp, '-D', userDir], { windowsHide: true, cwd: path.dirname(sb) });
+      bridge = b; b.stdout.on('data', onData); b.stderr.on('data', onData);
+      b.on('error', (e) => log('TUN bridge: ' + e.message));
+      b.on('exit', (c) => { if (bridge === b) { bridge = null; log('TUN bridge exited (code ' + c + ')'); if (proc) proc.kill(); } });
+    }
+    if (tun && process.platform === 'win32') await waitAdapter();
     active = { engine, port, httpPort: engine === 'xray' ? port + 1 : port, mode: tun ? 'tun' : 'proxy' };
     setStunBlock(db.settings.blockWebrtc !== false && !tun);
     if (!tun) { fs.writeFileSync(flagFile, '1'); await setSysProxy(true, active.httpPort); }
     else if (fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
     upSince = Date.now(); setState('on'); watchTraffic();
+    if (tun && st.shareHotspot) ics(true).then((r) => { icsOn = r === 'OK'; log('hotspot sharing: ' + r); });
   } catch (e) {
     await disconnect(true); setState('off'); throw e;
   }
@@ -661,8 +700,22 @@ h('best', async (ids) => {
 });
 h('stop-tests', () => { pingGen++; delayGen++; if (cancelBest) cancelBest(); probes.forEach(killProc); return true; });
 h('share-info', () => {
-  const xray = (db.settings.engine || 'xray') === 'xray';
+  const xray = (active.engine || db.settings.engine || 'xray') === 'xray';      // the running core decides which ports exist
   return { ips: lanIps(), port: db.settings.port, httpPort: db.settings.port + 1, engine: xray ? 'xray' : 'singbox', mode: db.settings.mode, tunUp: Object.prototype.hasOwnProperty.call(os.networkInterfaces(), 'AmiricNG'), active: active.mode };
+});
+h('hotspot', async (on) => {
+  db.settings.shareHotspot = on; if (on) { db.settings.mode = 'tun'; db.settings.engine = 'singbox'; } saveDb();
+  if (!on) { icsOn = false; await ics(false); return 'OFF'; }
+  if (state !== 'on' || active.mode !== 'tun') { userStopped = false; await connect(true); }
+  if (active.mode !== 'tun') return 'NOTUN';
+  await new Promise((r) => setTimeout(r, 2000));
+  const r = await ics(true); icsOn = r === 'OK'; return r;
+});
+h('ensure-adapter', async () => {
+  db.settings.mode = 'tun'; saveDb();
+  if (state !== 'on' || active.mode !== 'tun') { userStopped = false; await connect(true); }
+  execFile('control.exe', ['ncpa.cpl'], { windowsHide: false }, () => {});
+  return true;
 });
 h('live-delay', async () => (state === 'on' ? timeViaProxy(active.httpPort, db.settings.delayUrl) : -1));
 h('exit-info', async () => {

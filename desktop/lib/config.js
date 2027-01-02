@@ -149,7 +149,7 @@ function buildSingBox(n, ip, st, rules, port, tun) {
   const inbounds = [{ type: 'mixed', tag: 'mixed-in', listen: st.allowLan ? '0.0.0.0' : '127.0.0.1', listen_port: port }];
   // IPv4 only: with strict_route Windows then refuses IPv6 at once, so apps use IPv4 and nothing leaks.
   // An IPv6 address here sent apps' IPv6 connections to servers that often have none.
-  if (tun) inbounds.unshift({ type: 'tun', tag: 'tun-in', interface_name: 'AmiricNG', address: ['172.19.0.1/30'], auto_route: true, strict_route: true, stack: 'mixed', mtu: 9000 });
+  if (tun) inbounds.unshift({ type: 'tun', tag: 'tun-in', interface_name: 'AmiricNG', address: ['172.19.0.1/30'], auto_route: true, strict_route: !st.shareHotspot, stack: 'mixed', mtu: 9000 });
   const wgNode = n.proto === 'wireguard';
   return JSON.stringify({
     log: { level, timestamp: true },
@@ -159,6 +159,21 @@ function buildSingBox(n, ip, st, rules, port, tun) {
     outbounds: wgNode ? [{ type: 'direct', tag: 'direct' }] : [sbKeepAlive(n, sbOutbound(n, ip, st)), { type: 'direct', tag: 'direct' }],
     endpoints: wgNode ? [sbEndpoint(n, ip)] : undefined,
     route: { rules: route, final: blacklist ? 'direct' : 'proxy', default_domain_resolver: 'bootstrap', auto_detect_interface: true },
+  }, null, 2);
+}
+
+// TUN adapter in front of a running Xray (SOCKS on `port`), for servers sing-box cannot run itself.
+function buildBridge(ip, st, port, xrayExe) {
+  const rules = [{ action: 'sniff' }, { process_name: [xrayExe], outbound: 'direct' }, { protocol: 'dns', action: 'hijack-dns' }];   // Xray's own traffic must not loop back
+  if (/^[\d.]+$/.test(ip)) rules.push({ ip_cidr: [ip + '/32'], outbound: 'direct' });
+  if (st.blockWebrtc !== false) rules.push({ protocol: 'stun', action: 'reject' });
+  rules.push({ ip_is_private: true, outbound: 'direct' });
+  return JSON.stringify({
+    log: { level: 'warn' },
+    dns: { servers: [{ type: 'https', tag: 'remote', server: '8.8.8.8', detour: 'proxy' }], final: 'remote', strategy: 'ipv4_only' },
+    inbounds: [{ type: 'tun', tag: 'tun-in', interface_name: 'AmiricNG', address: ['172.19.0.1/30'], auto_route: true, strict_route: !st.shareHotspot, stack: 'mixed', mtu: 9000 }],
+    outbounds: [{ type: 'socks', tag: 'proxy', server: '127.0.0.1', server_port: port }, { type: 'direct', tag: 'direct' }],
+    route: { rules, final: 'proxy', auto_detect_interface: true },
   }, null, 2);
 }
 
@@ -281,4 +296,4 @@ function buildXray(n, ip, st, rules, port, geo) {
   }, null, 2);
 }
 
-module.exports = { buildSingBox, buildXray, supports, pick, UDP_PROTOS, parseDns };
+module.exports = { buildSingBox, buildBridge, buildXray, supports, pick, UDP_PROTOS, parseDns };

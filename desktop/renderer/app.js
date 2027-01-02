@@ -95,6 +95,27 @@ function showMenu(x, y, items) {
 }
 document.addEventListener('click', (e) => { if (!e.target.closest('#menu') && !e.target.closest('[data-menu]')) $('#menu').hidden = true; });
 
+function hold(node, open) {
+  let t, held = false;
+  node.addEventListener('contextmenu', (e) => { e.preventDefault(); open(e.clientX, e.clientY); });
+  node.addEventListener('pointerdown', (e) => { held = false; if (e.button === 0) t = setTimeout(() => { held = true; open(e.clientX, e.clientY); }, 500); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach((n) => node.addEventListener(n, () => clearTimeout(t)));
+  node.addEventListener('click', (e) => { if (held) { held = false; e.stopImmediatePropagation(); } }, true);
+  node.dataset.menu = '1';
+  return node;
+}
+function subMenu(sub, x, y) {
+  const done = async () => { await refreshDb(); render(); if (page === 'subs') openPage('subs'); };
+  showMenu(x, y, [
+    { t: L('پینگ‌گیری', 'Ping'), f: () => testGroup(nodesOf(sub.id)) },
+    { t: L('بروزرسانی', 'Update'), f: () => task(async () => { await A('update-sub', sub.id); await done(); }) },
+    { t: L('ویرایش نام', 'Rename'), f: async () => { const v = await ask(L('نام اشتراک', 'Subscription name'), [{ label: L('نام', 'Name'), value: sub.title || sub.name }]); if (v) { await A('rename-sub', sub.id, v[0]); await done(); } } },
+    { t: L('کپی لینک', 'Copy link'), f: () => A('copy', sub.url).then(() => toast(L('کپی شد', 'Copied'))) },
+    { t: L('کد QR', 'QR code'), f: () => showQr(sub.title || sub.name, sub.url) },
+    { t: L('حذف', 'Delete'), f: async () => { if (await confirmBox(L('این اشتراک و سرورهاش حذف بشه؟', 'Delete this subscription and its servers?'))) { await A('remove-sub', sub.id); await done(); } } },
+  ]);
+}
+
 // ---------- header ----------
 function renderHeader() {
   const s = db.state, node = sel();
@@ -170,10 +191,10 @@ function rowEl(n) {
   const secs = n.security && n.security !== 'none' ? ` / ${n.security}` : '';
   const more = Object.assign(ibtn('more', 'h'), { onclick: (e) => { e.stopPropagation(); nodeMenu(n, e.clientX, e.clientY); } }); more.dataset.menu = '1';
   const heart = Object.assign(ibtn(n.fav ? 'fav' : 'favb', 'heart' + (n.fav ? ' on' : '')), { onclick: async (e) => { e.stopPropagation(); await A('fav', n.id); await refreshDb(); render(); } });
-  return el('div', { class: 'lr' + (n.id === db.selected ? ' sel' : ''), onclick: async () => { db.selected = n.id; await A('select', n.id); renderHeader(); renderList(); if (db.state !== 'off') task(() => A('connect')); } },
+  return hold(el('div', { class: 'lr' + (n.id === db.selected ? ' sel' : ''), onclick: async () => { db.selected = n.id; await A('select', n.id); renderHeader(); renderList(); if (db.state !== 'off') task(() => A('connect')); } },
     flagBox(flagCode(leadingFlag(n.name)), 'place'),
     el('div', { class: 'nm' }, el('b', {}, stripFlags(n.name) || n.host), el('small', {}, `${n.proto.toUpperCase()} / ${n.net}${secs} · ${n.host}:${n.port}`)),
-    d != null ? el('div', { class: 'pg' }, signal(d), el('span', { class: 'dly ' + col }, d === -3 ? 'UDP' : d < 0 ? 'timeout' : d + ' ms')) : null, heart, more);
+    d != null ? el('div', { class: 'pg' }, signal(d), el('span', { class: 'dly ' + col }, d === -3 ? 'UDP' : d < 0 ? 'timeout' : d + ' ms')) : null, heart, more), (x, y) => nodeMenu(n, x, y));
 }
 function renderList() {
   const flat = view === 'fav' || !!q; const flatList = flat ? sortedFiltered() : [];
@@ -199,7 +220,7 @@ function renderList() {
     db.subs.forEach((sub) => {
       const id = sub.id; const nodes = orderBy(nodesOf(id)); const open = openSubs.has(id);
       const fc = nodes.map((n) => flagCode(leadingFlag(n.name))).find(Boolean) || '';
-      box.append(groupEl(sub.title || sub.name, nodes.length, open, fc, 'place', false, () => toggle(id), () => testGroup(nodes), justOpened === id));
+      box.append(hold(groupEl(sub.title || sub.name, nodes.length, open, fc, 'place', false, () => toggle(id), () => testGroup(nodes), justOpened === id), (x, y) => subMenu(sub, x, y)));
       if (open) {
         add(subCard(sub), id);
         add(bestEl(L('بهترین لوکیشن', 'Best Location'), () => connectBest(nodes), true), id);
@@ -380,12 +401,14 @@ async function shareDialog() {
     info.ips.forEach((ip) => (info.engine === 'xray' ? [['SOCKS5', `${ip}:${info.port}`], ['HTTP', `${ip}:${info.httpPort}`]] : [['SOCKS5 / HTTP', `${ip}:${info.port}`]])
       .forEach(([k, a]) => box.append(el('div', { class: 'shr', onclick: () => A('copy', a).then(() => toast(L('کپی شد', 'Copied'))) }, el('span', {}, k), el('b', {}, a)))));
     box.append(el('small', {}, L('توی دستگاه دیگه پروکسی دستی رو با یکی از این آدرس‌ها تنظیم کن (روی آدرس بزن تا کپی بشه). اتصال VPN باید روشن باشه و اگه ویندوز پرسید، Allow بزن. هر کسی توی این شبکه می‌تونه از پروکسی استفاده کنه.', 'On the other device set a manual proxy to one of these addresses (click to copy). The VPN must be connected; click Allow if Windows asks. Anyone on this network can use the proxy.')));
-    box.append(el('small', {}, L('اشتراک روی هات‌اسپات ویندوز: «نوع اتصال» رو روی TUN بذار، بعد توی Control Panel › Network Connections آداپتر «AmiricNG» رو باز کن ← Properties ← Sharing ← اشتراک رو روشن کن و آداپتر هات‌اسپات رو انتخاب کن.', 'Windows hotspot sharing: set Connection type to TUN, then open the "AmiricNG" adapter in Control Panel > Network Connections > Properties > Sharing, allow sharing and pick your hotspot adapter.')));
-    box.append(el('small', { style: info.tunUp ? 'color:var(--green)' : 'color:var(--amber)' }, info.tunUp
-      ? L('آداپتر AmiricNG فعاله و توی Network Connections هست.', 'The AmiricNG adapter is active and listed in Network Connections.')
-      : L('آداپتر AmiricNG الان ساخته نشده: هسته رو sing-box بذار (حالت TUN) و وصل شو.', 'The AmiricNG adapter does not exist right now: set the core to sing-box (TUN) and connect.')));
-    box.append(el('button', { class: 'btn ghost', onclick: () => A('open-adapters') }, L('باز کردن Network Connections', 'Open Network Connections')));
-    if (info.mode !== 'tun') box.append(el('small', { style: 'color:var(--amber)' }, L('الان روی «پروکسی سیستم» هستی، پس آداپتر AmiricNG ساخته نمی‌شه.', 'You are on System proxy right now, so no AmiricNG adapter is created.')));
+    box.append(el('button', { class: 'btn ghost', onclick: () => task(async () => { await A('ensure-adapter'); await refreshDb(); renderHeader(); fill(); }) }, L('ساخت آداپتر و باز کردن Network Connections', 'Create the adapter and open Network Connections')));
+    box.append(el('small', {}, L('برای هات‌اسپات ویندوز: اول Mobile hotspot رو توی تنظیمات ویندوز روشن کن، بعد این دکمه رو بزن.', 'For the Windows hotspot: turn Mobile hotspot on in Windows settings, then press this button.')));
+    box.append(el('button', { class: 'btn', onclick: () => task(async () => {
+      const on = !db.settings.shareHotspot; const r = await A('hotspot', on); await refreshDb(); renderHeader(); fill();
+      if (r === 'NOHOTSPOT') throw new Error(L('هات‌اسپات ویندوز روشن نیست.', 'Windows Mobile hotspot is off.'));
+      if (r === 'NOTUN' || r === 'ERR') throw new Error(L('اشتراک انجام نشد؛ گزارش‌ها رو ببین.', 'Sharing failed; check the logs.'));
+      return r === 'OK' ? L('هات‌اسپات از VPN رد می‌شه', 'The hotspot now uses the VPN') : L('اشتراک هات‌اسپات خاموش شد', 'Hotspot sharing is off');
+    }) }, db.settings.shareHotspot ? L('خاموش‌کردن اشتراک هات‌اسپات', 'Stop hotspot sharing') : L('اشتراک روی هات‌اسپات', 'Share through hotspot')));
     if (db.state === 'off') box.append(el('small', { style: 'color:var(--amber)' }, L('اتصال الان خاموشه؛ اول وصل شو.', 'The VPN is off right now - connect first.')));
   };
   sw.addEventListener('change', async () => {
