@@ -74,6 +74,17 @@ data class Settings(
     var routePreset: String = "global",             // global | bypass_ir | blacklist
     var domainStrategy: String = "AsIs",
     var autoReconnect: Boolean = true,
+    // 1.3.0
+    var accent: String = "blue",
+    var tfo: Boolean = true, var bigBuffer: Boolean = true, var warmOnScreen: Boolean = true,
+    var smartDnsCache: Boolean = true, var resolveMode: String = "UseIPv4",   // UseIPv4 | UseIPv6 | AsIs
+    var kaFirst: Int = 180, var kaEvery: Int = 45,
+    var killSwitch: Boolean = false, var adBlock: Boolean = false, var blockIpv6Leak: Boolean = true,
+    var directDomains: String = "", var connectOnStart: Boolean = false,
+    // Direct mode: get past filtering with no server
+    var directLevel: String = "auto",                // auto | light | medium | strong
+    var directNoise: Boolean = true, var directSplitAll: Boolean = false, var directLearn: Boolean = true,
+    var tunedV130: Boolean = false,
     // Per-app
     var perAppMode: String = "off",                 // off | allow | bypass
     var perAppList: String = "",

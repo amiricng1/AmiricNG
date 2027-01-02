@@ -52,6 +52,10 @@ class AmiricVpnService : VpnService() {
     private var lastNetwork: Network? = null
     @Volatile private var connected = false    // the notification shows the tick only while this is true
     private var foreground = false             // guarded by "this": no update may bring a removed notification back
+    private var counted = LongArray(2)         // tunnel bytes already added to the usage: up, down
+    private var screenReceiver: android.content.BroadcastReceiver? = null
+    private var lastWarm = 0L
+    @Volatile private var speedLine = ""
     private val logoOff by lazy { BitmapFactory.decodeResource(resources, R.drawable.notif_off) }
     private val logoOn by lazy { BitmapFactory.decodeResource(resources, R.drawable.notif_on) }
 
@@ -68,6 +72,8 @@ class AmiricVpnService : VpnService() {
             return START_NOT_STICKY
         }
         connected = false
+        Repo.blocked = false
+        speedLine = ""
         runCatching { notifications().cancel(OFF_ID) }
         try {
             ServiceCompat.startForeground(
@@ -106,13 +112,18 @@ class AmiricVpnService : VpnService() {
         sessionRequest = requests
         state(VState.CONNECTING)
         try {
-            val node = Repo.selected() ?: error(L("اول یک سرور انتخاب کن.", "Select a server first."))
+            val node = Repo.selected() ?: error(L("اول یک سرور انتخاب کن.", "Select a server first.", "Сначала выберите сервер.", "请先选择服务器。"))
             val engine = Engines.pick(node, Repo.settings.engine)
-                ?: error(L("این پروتکل یا ترنسپورت پشتیبانی نمی‌شه: ", "Unsupported protocol/transport: ") + "${node.proto}/${node.net}")
+                ?: error(L("این پروتکل یا ترنسپورت پشتیبانی نمی‌شه: ", "Unsupported protocol/transport: ", "Протокол/транспорт не поддерживается: ", "不支持的协议/传输方式：") + "${node.proto}/${node.net}")
             if (engine != Repo.settings.engine) Repo.log("core switched automatically to $engine (${node.proto}/${node.net} needs it)")
             Repo.noteEngine(engine)
-            val st = Repo.settings.copy(engine = engine)
-            val ip = if (st.resolveOutbound) Repo.resolveCached(node.host) else node.host
+            var st = Repo.settings.copy(engine = engine)
+            if (node.proto == "direct") {
+                updateNotification(L("دنبال راه عبور...", "Finding a way through...", "Поиск обхода...", "正在寻找可用方式..."))
+                st = st.copy(directLevel = kotlinx.coroutines.runBlocking { Repo.pickDirectLevel(st) })
+            }
+            Repo.progress(35)
+            val ip = Repo.serverAddress(node.host, st)
             val port = if (st.dynamicPort) Repo.freePort() else st.port
             Repo.activePort = port
             prepareAssets()
@@ -125,15 +136,19 @@ class AmiricVpnService : VpnService() {
             if (!keepTun) stopTunnel()
             killEngine()
             launchEngine(node, ip, st, port)
+            Repo.progress(60)
             waitPort(port)
+            Repo.progress(85)
             if (st.mode == "vpn" && !keepTun) { establishTun(st, port); tunKey = key }
             state(VState.ON)
             updateNotification(modeLabel(st, port))
             if (st.mode == "vpn" && !keepTun) startStats(st)
             watchNetwork(node, ip, st, port)
             checkServer(st, port)
+            watchScreen(st, port)
         } catch (t: Throwable) {
             Repo.log("ERROR: " + android.util.Log.getStackTraceString(t))
+            if (block()) { Repo.toast(t.message ?: t.toString()); return }
             teardown()
             state(VState.OFF)
             Repo.toast(t.message ?: t.toString())
@@ -145,6 +160,7 @@ class AmiricVpnService : VpnService() {
 
     /** Everything the VPN interface and tun2socks are built from: if none of it changed they can stay. */
     private fun tunSettings(st: Settings, port: Int) = listOf(
+        st.blockIpv6Leak,
         st.mode, st.mtu, st.vpnDns, st.vpnAddress, st.ipv6, st.blockWebrtc, st.perAppMode, st.perAppList,
         st.httpProxyInVpn, st.engine == "xray", st.proxyUser, st.proxyPass, st.socksUdp, port, st.hevTimeouts, st.hevLog, st.localDns,
     ).joinToString("|")
@@ -160,7 +176,7 @@ class AmiricVpnService : VpnService() {
             while (ms < 0 && tries < 2 && current()) { tries++; ms = Repo.probeProxy(port) }
             if (ms < 0 && current()) {
                 Repo.log("the server does not answer through the proxy")
-                Repo.toast(L("این سرور جواب نمی‌ده؛ یه سرور دیگه انتخاب کن.", "This server is not responding; choose another one."))
+                Repo.toast(L("این سرور جواب نمی‌ده؛ یه سرور دیگه انتخاب کن.", "This server is not responding; choose another one.", "Сервер не отвечает, выберите другой.", "该服务器无响应，请换一个。"))
             }
         }.start()
     }
@@ -182,7 +198,7 @@ class AmiricVpnService : VpnService() {
     private fun launchEngine(node: Node, ip: String, st: Settings, port: Int) {
         val xray = st.engine == "xray"
         val bin = File(applicationInfo.nativeLibraryDir, if (xray) "libxray.so" else "libsingbox.so")
-        if (!bin.exists()) error(L("هسته داخل برنامه نیست: ", "Core missing in the app: ") + bin.name)
+        if (!bin.exists()) error(L("هسته داخل برنامه نیست: ", "Core missing in the app: ", "В приложении нет ядра: ", "应用缺少内核：") + bin.name)
         val cfg = File(filesDir, "run.json")
         val rules = Repo.rules.toList()
         cfg.writeText(if (xray) XrayConfig.build(Repo.withPin(node, ip), ip, st, rules, port, Repo.geoAvailable()) else SingBoxConfig.build(node, ip, st, rules, port))
@@ -213,13 +229,13 @@ class AmiricVpnService : VpnService() {
     private fun waitPort(port: Int) {
         repeat(300) {
             val p = engine ?: error("core stopped")
-            if (!alive(p)) error(L("هسته بسته شد: ", "Core exited: ") + lastLine)
+            if (!alive(p)) error(L("هسته بسته شد: ", "Core exited: ", "Ядро остановилось: ", "内核已退出：") + lastLine)
             try {
                 Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }
                 return
             } catch (e: Exception) { Thread.sleep(40) }
         }
-        error(L("هسته بالا نیومد. لاگ رو ببین.", "Core did not start. Check the log."))
+        error(L("هسته بالا نیومد. لاگ رو ببین.", "Core did not start. Check the log.", "Ядро не запустилось. Смотрите журнал.", "内核未启动，请查看日志。"))
     }
 
     private fun onEngineDied(code: Int, node: Node, ip: String, st: Settings, port: Int) {
@@ -230,7 +246,7 @@ class AmiricVpnService : VpnService() {
         while (st.autoReconnect && retries < 5) {
             retries++
             state(VState.CONNECTING, "$retries/5")
-            updateNotification(L("تلاش دوباره ", "Reconnecting ") + "$retries/5")
+            updateNotification(L("تلاش دوباره ", "Reconnecting ", "Переподключение ", "正在重连 ") + "$retries/5")
             try {
                 Thread.sleep(minOf(1000L * retries, 4000L))
                 if (stopping || requests != sessionRequest) return
@@ -242,12 +258,47 @@ class AmiricVpnService : VpnService() {
                 return
             } catch (t: Throwable) { Repo.log("ERROR: $t") }
         }
+        if (block()) return
         teardown()
         state(VState.OFF)
-        Repo.toast(L("اتصال قطع شد", "Connection lost"))
+        Repo.toast(L("اتصال قطع شد", "Connection lost", "Соединение потеряно", "连接已断开"))
         removeForeground()
         showDisconnected()
         stopSelf()
+    }
+
+    /** Kill switch: keep the VPN interface with no core behind it, so nothing leaves the phone outside the VPN. */
+    private fun block(): Boolean {
+        if (!Repo.settings.killSwitch || tun == null || !tunnelStarted || sessionRequest != requests) return false
+        stopping = true
+        stopNetworkWatch()
+        stopScreenWatch()
+        killEngine()
+        state(VState.OFF)
+        Repo.blocked = true
+        updateNotification(L("اینترنت بسته شد تا چیزی لو نره", "Internet is blocked so nothing leaks", "Интернет заблокирован, чтобы не было утечек", "已阻止网络以防泄漏"))
+        return true
+    }
+
+    /** Screen on: one small request wakes the connection, so the first page after a pause opens at once. */
+    private fun watchScreen(st: Settings, port: Int) {
+        stopScreenWatch()
+        if (!st.warmOnScreen || st.proxyUser.isNotEmpty()) return
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastWarm < 60_000 || !connected) return
+                lastWarm = now
+                Thread { Repo.probeProxy(port) }.start()
+            }
+        }
+        runCatching { androidx.core.content.ContextCompat.registerReceiver(this, r, android.content.IntentFilter(Intent.ACTION_SCREEN_ON),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED); screenReceiver = r }
+    }
+
+    private fun stopScreenWatch() {
+        screenReceiver?.let { runCatching { unregisterReceiver(it) } }
+        screenReceiver = null
     }
 
     /** Wi-Fi <-> mobile data: the core's old connections are dead but take minutes to time out, so restart the core at once (the tunnel stays up). */
@@ -315,6 +366,7 @@ class AmiricVpnService : VpnService() {
         // With no IPv6 address or route Android blocks IPv6 for tunneled apps: they use IPv4 at once and nothing leaks.
         // Adding it while IPv6 is off sent apps' IPv6 connections to servers that often have none ("connected, nothing opens").
         if (st.ipv6) { b.addAddress("da26:2626::1", 126); b.addRoute("::", 0) }
+        else if (!st.blockIpv6Leak) runCatching { b.allowFamily(android.system.OsConstants.AF_INET6) }
 
         val apps = st.perAppList.split(',').map { it.trim() }.filter { it.isNotEmpty() && it != packageName }
         if (st.perAppMode == "allow" && apps.isNotEmpty()) {
@@ -328,7 +380,7 @@ class AmiricVpnService : VpnService() {
             val hp = if (st.engine == "xray") port + 1 else port
             runCatching { b.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", hp)) }
         }
-        val fd = b.establish() ?: error(L("دسترسی VPN داده نشد.", "VPN permission not granted."))
+        val fd = b.establish() ?: error(L("دسترسی VPN داده نشد.", "VPN permission not granted.", "Нет разрешения VPN.", "未授予 VPN 权限。"))
         tun = fd
 
         val t = st.hevTimeouts.split(',').map { it.trim().toIntOrNull() }
@@ -353,11 +405,13 @@ class AmiricVpnService : VpnService() {
 
     private fun startStats(st: Settings) {
         statsRun = true
+        counted = LongArray(2)
+        Repo.main.post { Repo.sessionDown = 0; Repo.sessionUp = 0 }
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         Thread {
-            var lastTx = 0L
-            var lastRx = 0L
             var paused = false
+            var usageNote = ""
+            var ticks = 0
             while (statsRun) {
                 try {
                     // Battery: count only while someone can see the speed (the app on screen, or the notification).
@@ -367,20 +421,37 @@ class AmiricVpnService : VpnService() {
                         Thread.sleep(2000)
                         continue
                     }
-                    val s = TProxyService.TProxyGetStats()
-                    if (s != null && s.size >= 4) {
-                        // the first sample after a pause only sets the starting point, or it would show the whole pause as one second
-                        val down = if (paused) 0L else maxOf(0L, s[3] - lastRx)
-                        val up = if (paused) 0L else maxOf(0L, s[1] - lastTx)
+                    val d = count()
+                    if (d != null) {
+                        // the first sample after a pause spans the whole pause: it is usage, not a speed
+                        val down = if (paused) 0L else d.second
+                        val up = if (paused) 0L else d.first
                         paused = false
                         Repo.setSpeed(down, up)
-                        lastTx = s[1]; lastRx = s[3]
-                        if (Repo.settings.speedInNotif) updateNotification("↓ ${speed(down)}  ↑ ${speed(up)}")
+                        if (Repo.settings.speedInNotif) {
+                            if (ticks++ % 5 == 0) usageNote = L("این اتصال", "This session", "Этот сеанс", "本次") + " " + fmtBytes(counted[0] + counted[1]) +
+                                " · " + L("این ماه", "Month", "Месяц", "本月") + " " + fmtBytes(Repo.usageMonth())
+                            speedLine = usageNote
+                            updateNotification("↓ ${speed(down)}   ↑ ${speed(up)}")
+                        }
                     }
                     Thread.sleep(1000)
                 } catch (e: Throwable) { break }
             }
         }.start()
+    }
+
+    /** Reads the tunnel's totals, adds what is new to the usage and returns it (up, down). */
+    @Synchronized
+    private fun count(): Pair<Long, Long>? {
+        if (!tunnelStarted) return null
+        val s = TProxyService.TProxyGetStats() ?: return null
+        if (s.size < 4) return null
+        val up = maxOf(0L, s[1] - counted[0])
+        val down = maxOf(0L, s[3] - counted[1])
+        counted[0] = s[1]; counted[1] = s[3]
+        Repo.addUsage(down, up)
+        return up to down
     }
 
     private fun speed(b: Long): String = when {
@@ -392,7 +463,9 @@ class AmiricVpnService : VpnService() {
     // ---------- stop ----------
     private fun teardown() {
         stopping = true
+        Repo.blocked = false
         stopNetworkWatch()
+        stopScreenWatch()
         stopTunnel()
         killEngine()
     }
@@ -404,6 +477,7 @@ class AmiricVpnService : VpnService() {
 
     private fun stopTunnel() {
         statsRun = false
+        runCatching { count() }                 // what went through since the last sample
         if (tunnelStarted) { runCatching { TProxyService.TProxyStopService() }; tunnelStarted = false }
         runCatching { tun?.close() }
         tun = null
@@ -429,7 +503,7 @@ class AmiricVpnService : VpnService() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(if (on) R.drawable.ic_stat_on else R.drawable.ic_stat)
             .setLargeIcon(if (on) logoOn else logoOff)
-            .setColor(0xFF0B2A66.toInt())
+            .setColor(0xFF1456D9.toInt())
             .setContentTitle("AmiricNG · $status")
             .setContentText(text)
             .setContentIntent(open)
@@ -442,10 +516,24 @@ class AmiricVpnService : VpnService() {
         val stop = PendingIntent.getService(
             this, 1, Intent(this, AmiricVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE
         )
-        return builder(on, if (on) L("متصل", "Connected") else L("در حال اتصال", "Connecting"), text)
-            .addAction(R.drawable.ic_stat, L("قطع", "Disconnect"), stop)
+        val status = when {
+            Repo.blocked -> L("کلید قطع فعال", "Kill switch on", "Аварийный выключатель", "断网保护中")
+            !on -> L("در حال اتصال", "Connecting", "Подключение", "连接中")
+            Repo.settings.mode == "vpn" -> L("VPN وصله", "VPN connected", "VPN подключён", "VPN 已连接")
+            else -> L("پروکسی فعاله", "Proxy running", "Прокси работает", "代理运行中")
+        }
+        val b = builder(on, status, text)
+            .addAction(R.drawable.ic_stat, L("قطع", "Disconnect", "Отключить", "断开"), stop)
             .setOngoing(true)
-            .build()
+        if (Repo.blocked) {
+            val again = PendingIntent.getService(this, 3, Intent(this, AmiricVpnService::class.java).setAction(ACTION_START), PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(R.drawable.ic_stat, L("وصل", "Connect", "Подключить", "连接"), again)
+        }
+        if (on) {
+            b.setSubText(Repo.selected()?.name?.take(40))
+            if (speedLine.isNotEmpty()) b.setStyle(NotificationCompat.BigTextStyle().bigText("$text\n$speedLine"))
+        }
+        return b.build()
     }
 
     @Synchronized
@@ -467,8 +555,8 @@ class AmiricVpnService : VpnService() {
             val intent = Intent(this, AmiricVpnService::class.java).setAction(ACTION_START)
             val start = if (Build.VERSION.SDK_INT >= 26) PendingIntent.getForegroundService(this, 2, intent, PendingIntent.FLAG_IMMUTABLE)
                 else PendingIntent.getService(this, 2, intent, PendingIntent.FLAG_IMMUTABLE)
-            val n = builder(false, L("قطع", "Disconnected"), Repo.selected()?.name ?: "")
-                .addAction(R.drawable.ic_stat, L("وصل", "Connect"), start)
+            val n = builder(false, L("قطع", "Disconnected", "Отключено", "已断开"), Repo.selected()?.name ?: "")
+                .addAction(R.drawable.ic_stat, L("وصل", "Connect", "Подключить", "连接"), start)
                 .build()
             notifications().notify(OFF_ID, n)
         }

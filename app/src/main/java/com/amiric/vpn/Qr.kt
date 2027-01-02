@@ -157,7 +157,7 @@ object QrCodec {
     /** Reads a QR code from a picture and adds what it contains (config link, several links or a subscription URL). */
     suspend fun importFromUri(ctx: Context, uri: Uri): Int {
         val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { decodeUri(ctx, uri) }
-            ?: error(L("توی عکس QR کدی پیدا نشد.", "No QR code found in the picture."))
+            ?: error(L("توی عکس QR کدی پیدا نشد.", "No QR code found in the picture.", "На картинке нет QR-кода.", "图片中未找到二维码。"))
         return Repo.importText(text)
     }
 }
@@ -288,15 +288,15 @@ fun QrScannerDialog(onResult: (String) -> Unit, onGallery: () -> Unit, onClose: 
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 IcBtn(Icons.Default.Close, Color.White, 24, onClose)
                 Spacer(Modifier.weight(1f))
-                if (hasFlash) ScanPill(if (torch) L("فلش ✓", "Flash ✓") else L("فلش", "Flash")) { torch = !torch; cam?.cameraControl?.enableTorch(torch) }
-                ScanPill(L("گالری", "Gallery"), onGallery)
+                if (hasFlash) ScanPill(if (torch) L("فلش ✓", "Flash ✓", "Вспышка ✓", "闪光灯 ✓") else L("فلش", "Flash", "Вспышка", "闪光灯")) { torch = !torch; cam?.cameraControl?.enableTorch(torch) }
+                ScanPill(L("گالری", "Gallery", "Галерея", "相册"), onGallery)
             }
             // hint / problems
             val msg = when {
                 failure.isNotEmpty() -> failure
                 denied -> L("اجازه‌ی دوربین داده نشد. از «گالری» عکس QR رو انتخاب کن یا اجازه رو توی تنظیمات گوشی بده.",
                     "Camera permission was denied. Pick a QR picture from the gallery, or allow the camera in the phone settings.")
-                else -> L("QR کد رو داخل کادر بگیر", "Point the camera at a QR code")
+                else -> L("QR کد رو داخل کادر بگیر", "Point the camera at a QR code", "Наведите камеру на QR-код", "将相机对准二维码")
             }
             Text(msg, color = Color.White, fontSize = 14.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 28.dp, vertical = 48.dp)
@@ -321,13 +321,13 @@ fun QrDialog(title: String, text: String, onCopy: () -> Unit, onClose: () -> Uni
                         modifier = Modifier.size(260.dp).clip(RoundedCornerShape(12.dp)).background(Color.White),
                     )
                 } else {
-                    Text(L("این لینک برای QR کد خیلی طولانیه.", "This link is too long for a QR code."), color = P.amber, fontSize = 13.sp)
+                    Text(L("این لینک برای QR کد خیلی طولانیه.", "This link is too long for a QR code.", "Ссылка слишком длинная для QR-кода.", "链接太长，无法生成二维码。"), color = P.amber, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(if (text.length > 110) text.take(110) + "…" else text, color = P.dim, fontSize = 11.sp, style = ltr, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text(L("بستن", "Close")) } },
-        dismissButton = { TextButton(onClick = onCopy) { Text(L("کپی لینک", "Copy link")) } },
+        confirmButton = { TextButton(onClick = onClose) { Text(L("بستن", "Close", "Закрыть", "关闭")) } },
+        dismissButton = { TextButton(onClick = onCopy) { Text(L("کپی لینک", "Copy link", "Копировать ссылку", "复制链接")) } },
     )
 }

@@ -54,7 +54,6 @@ data class Persist(
 )
 
 /** Persian / English text picker. */
-fun L(fa: String, en: String): String = if (Repo.isFa()) fa else en
 
 object Repo {
     const val UPDATE_REPO = "amiricng1/AmiricNG"
@@ -90,12 +89,106 @@ object Repo {
     var liveDelay by mutableStateOf(-1)
     var activeEngine by mutableStateOf("")
     var dirty = false
+    var blocked by mutableStateOf(false)             // kill switch: the tunnel is up with no core behind it
+    var sessionDown by mutableLongStateOf(0L)
+    var sessionUp by mutableLongStateOf(0L)
+    var usageTick by mutableIntStateOf(0)            // bumps when the stored usage changes
 
-    fun isFa(): Boolean = when (settings.language) {
-        "fa" -> true
-        "en" -> false
-        else -> Locale.getDefault().language == "fa"
+    private fun usagePrefs() = ctx!!.getSharedPreferences("usage", Context.MODE_PRIVATE)
+    private fun stamp(pattern: String, back: Int = 0): String {
+        val cal = java.util.Calendar.getInstance()
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -back)
+        return java.text.SimpleDateFormat(pattern, Locale.US).format(cal.time)
     }
+
+    /** Called from the counter thread with the bytes that went through the tunnel since the last call. */
+    @Synchronized
+    fun addUsage(down: Long, up: Long) {
+        if (down + up <= 0 || ctx == null) return
+        val p = usagePrefs()
+        val m = "m" + stamp("yyyy-MM"); val d = "d" + stamp("yyyy-MM-dd")
+        p.edit().putLong(m, p.getLong(m, 0) + down + up).putLong(d, p.getLong(d, 0) + down + up).apply()
+        main.post { sessionDown += down; sessionUp += up; usageTick++ }
+    }
+    fun usageMonth(): Long = if (ctx == null) 0 else usagePrefs().getLong("m" + stamp("yyyy-MM"), 0)
+    fun usageDay(back: Int): Long = if (ctx == null) 0 else usagePrefs().getLong("d" + stamp("yyyy-MM-dd", back), 0)
+    fun clearUsage() { if (ctx != null) { usagePrefs().edit().clear().apply(); usageTick++ } }
+
+    const val DIRECT_ID = "direct"
+    fun directNode() = Node(id = DIRECT_ID, name = L("Direct · بدون سرور", "Direct · no server", "Direct · без сервера", "Direct · 无需服务器"),
+        proto = "direct", host = "", port = 0)
+
+    /** Network the phone is on, to remember which Direct level works there (no permission needed for the operator name). */
+    private fun networkName(): String = runCatching {
+        val cm = ctx!!.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        @Suppress("DEPRECATION")
+        val wifi = cm.allNetworks.any { cm.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true }
+        if (wifi) "wifi" else (ctx!!.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager).networkOperatorName.ifEmpty { "mobile" }
+    }.getOrDefault("net")
+
+    /** "Auto" Direct level: the remembered one first, then from light to strong, until a filtered site answers. */
+    suspend fun pickDirectLevel(st: Settings): String {
+        if (st.directLevel != "auto") return st.directLevel
+        val p = usagePrefs()
+        val key = "route_" + networkName()
+        val saved = if (st.directLearn) p.getString(key, null) else null
+        val order = (listOfNotNull(saved) + listOf("light", "medium", "strong")).distinct()
+        for (level in order) {
+            val ms = realDelay(directNode(), st.copy(directLevel = level), "https://www.youtube.com/generate_204")
+            log("Direct: $level -> ${if (ms < 0) "no answer" else "$ms ms"}")
+            if (ms >= 0) { if (st.directLearn) p.edit().putString(key, level).apply(); return level }
+        }
+        return "medium"
+    }
+    fun forgetRoutes() { val p = usagePrefs(); val e = p.edit(); p.all.keys.filter { it.startsWith("route_") }.forEach { e.remove(it) }; e.apply() }
+
+    /** TLS handshake to [ip]:443 asking for [sni]: the time in ms, or -1. The app itself is outside the VPN, so this tests the real line. */
+    fun sniProbe(ip: String, sni: String): Int = runCatching {
+        val t0 = System.nanoTime()
+        val raw = Socket()
+        raw.use {
+            it.connect(InetSocketAddress(ip, 443), 3000)
+            it.soTimeout = 3000
+            val f = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+            (f.createSocket(it, sni, 443, true) as javax.net.ssl.SSLSocket).use { s -> s.startHandshake() }
+        }
+        ((System.nanoTime() - t0) / 1_000_000).toInt()
+    }.getOrDefault(-1)
+
+    /** Registers a free Cloudflare WARP account and returns it as a WireGuard server (keys are made by the bundled core). */
+    suspend fun buildWarp(): Node = withContext(Dispatchers.IO) {
+        val pr = ProcessBuilder(nativeFile("libxray.so").path, "wg").redirectErrorStream(true).start()
+        val out = pr.inputStream.bufferedReader().readText()
+        pr.waitFor()
+        fun field(name: String) = Regex("(?m)^" + name + "[^:]*:\\s*(\\S+)").find(out)?.groupValues?.get(1) ?: error("key generation failed")
+        val priv = field("PrivateKey")
+        val pub = field("Password")
+        val tos = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.000'Z'", Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date())
+        val body = JSONObject().put("key", pub).put("install_id", "").put("fcm_token", "").put("tos", tos).put("type", "Android").put("locale", "en_US")
+        val viaProxy = state == VState.ON && settings.proxyUser.isEmpty()
+        val proxy = if (viaProxy) Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", activePort)) else Proxy.NO_PROXY
+        val c = URL("https://api.cloudflareclient.com/v0a2158/reg").openConnection(proxy) as HttpURLConnection
+        c.connectTimeout = 10000; c.readTimeout = 10000; c.doOutput = true; c.requestMethod = "POST"
+        c.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+        c.setRequestProperty("User-Agent", "okhttp/3.12.1")
+        c.setRequestProperty("CF-Client-Version", "a-6.10-2158")
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        if (c.responseCode !in 200..299) error("WARP: HTTP ${c.responseCode}")
+        val conf = JSONObject(c.inputStream.bufferedReader().readText()).getJSONObject("config")
+        val peer = conf.getJSONArray("peers").getJSONObject(0).getString("public_key")
+        val addr = conf.getJSONObject("interface").getJSONObject("addresses")
+        val cid = android.util.Base64.decode(conf.getString("client_id"), android.util.Base64.DEFAULT)
+        Node(
+            id = UUID.randomUUID().toString(), name = "Cloudflare WARP", proto = "wireguard",
+            host = "engage.cloudflareclient.com", port = 2408, secret = priv,
+            x = mapOf("pub" to peer, "addr" to (addr.getString("v4") + "/32," + addr.getString("v6") + "/128"),
+                "reserved" to cid.joinToString(",") { (it.toInt() and 255).toString() }, "mtu" to "1280"),
+        )
+    }
+
+    fun addNode(n: Node) { servers.add(n); selectedId = n.id; save() }
+
+    fun isFa(): Boolean = lang() == "fa"
 
     private fun logFile() = File(ctx!!.filesDir, "app.log")
 
@@ -139,6 +232,11 @@ object Repo {
         // 1.2.9: QUIC is blocked for TCP servers (faster upload); can be turned off again in Settings
         if (!settings.tunedV129) {
             settings = settings.copy(tunedV129 = true, blockQuic = true)
+            save()
+        }
+        // 1.3.0: the notification shows the speed (the counter still sleeps while the screen is off)
+        if (!settings.tunedV130) {
+            settings = settings.copy(tunedV130 = true, speedInNotif = true)
             save()
         }
         // servers saved by older builds: re-read the original link so new fields (xhttp mode/extra, encryption, ...) are filled in
@@ -190,7 +288,7 @@ object Repo {
         save()
     }
 
-    fun selected(): Node? = servers.firstOrNull { it.id == selectedId }
+    fun selected(): Node? = if (selectedId == DIRECT_ID) directNode() else servers.firstOrNull { it.id == selectedId }
 
     fun log(line: String) {
         main.post {
@@ -205,10 +303,14 @@ object Repo {
     fun setState(s: VState, n: String = "") {
         main.post {
             state = s; note = n
+            progressPct = when (s) { VState.ON -> 100; VState.CONNECTING -> 15; else -> 0 }
             if (s == VState.ON) since = System.currentTimeMillis()
             if (s != VState.ON) { downBps = 0; upBps = 0 }
         }
     }
+
+    var progressPct by mutableIntStateOf(0)          // how far connecting has got, in percent
+    fun progress(p: Int) { main.post { if (state == VState.CONNECTING) progressPct = p } }
 
     fun setSpeed(down: Long, up: Long) { main.post { downBps = down; upBps = up } }
 
@@ -295,7 +397,7 @@ object Repo {
     private suspend fun fetchSubInner(sub: Sub): Int {
         val res = withContext(Dispatchers.IO) { httpGetFull(sub.url) }
         val list = withContext(Dispatchers.Default) { Parser.parseSub(res.body) }
-        if (list.isEmpty()) error(L("هیچ کانفیگ معتبری توی سابسکریپشن نبود.", "No valid configs in the subscription."))
+        if (list.isEmpty()) error(L("هیچ کانفیگ معتبری توی سابسکریپشن نبود.", "No valid configs in the subscription.", "В подписке нет рабочих конфигов.", "订阅中没有有效配置。"))
         // traffic / expiry from the "subscription-userinfo" header (upload=..; download=..; total=..; expire=..)
         val ui = res.headers["subscription-userinfo"].orEmpty()
         fun num(k: String) = Regex("$k=(\\d+)").find(ui)?.groupValues?.get(1)?.toLongOrNull()
@@ -321,7 +423,7 @@ object Repo {
 
     suspend fun addSub(name: String, url: String): Int {
         val u = url.trim()
-        if (!Regex("^https?://\\S+$", RegexOption.IGNORE_CASE).matches(u)) error(L("آدرس سابسکریپشن معتبر نیست.", "Invalid subscription URL."))
+        if (!Regex("^https?://\\S+$", RegexOption.IGNORE_CASE).matches(u)) error(L("آدرس سابسکریپشن معتبر نیست.", "Invalid subscription URL.", "Неверный адрес подписки.", "订阅地址无效。"))
         val sub = Sub(UUID.randomUUID().toString(), name.trim().ifEmpty { runCatching { URL(u).host }.getOrDefault("sub") }, u)
         subs.add(sub); save()
         return fetchSub(sub)
@@ -331,7 +433,7 @@ object Repo {
 
     suspend fun updateSubs(): Int {
         val list = subs.filter { it.enabled }
-        if (list.isEmpty()) error(L("سابسکریپشن فعالی نیست.", "No enabled subscriptions."))
+        if (list.isEmpty()) error(L("سابسکریپشن فعالی نیست.", "No enabled subscriptions.", "Нет включённых подписок.", "没有已启用的订阅。"))
         var total = 0
         var err: String? = null
         for (s in list) runCatching { fetchSub(s) }.onSuccess { total += it }.onFailure { err = it.message }
@@ -348,12 +450,12 @@ object Repo {
 
     suspend fun importText(text: String): Int {
         val t = text.trim()
-        if (t.isEmpty()) error(L("کلیپ‌بورد خالیه.", "Clipboard is empty."))
+        if (t.isEmpty()) error(L("کلیپ‌بورد خالیه.", "Clipboard is empty.", "Буфер обмена пуст.", "剪贴板为空。"))
         if (Regex("^https?://\\S+$", RegexOption.IGNORE_CASE).matches(t)) return addSub("", t)
         val list = Parser.parseSub(t)
-        if (list.isEmpty()) error(L("لینک معتبر پیدا نشد.", "No valid link found."))
+        if (list.isEmpty()) error(L("لینک معتبر پیدا نشد.", "No valid link found.", "Рабочая ссылка не найдена.", "未找到有效链接。"))
         val n = addNodes(list, "")
-        if (servers.none { it.id == selectedId }) selectedId = servers.first().id
+        if (selectedId != DIRECT_ID && servers.none { it.id == selectedId }) selectedId = servers.first().id
         save()
         return n
     }
@@ -507,14 +609,22 @@ object Repo {
     }
 
     /** Resolve once (IPv4 preferred) and remember the answer for 5 minutes: DNS time must not be part of the ping. */
-    fun resolveCached(host: String): String {
-        if (Regex("^[\\d.]+$").matches(host) || host.contains(':')) return host
+    fun resolveCached(host: String, v6: Boolean = false): String {
+        if (host.isEmpty() || Regex("^[\\d.]+$").matches(host) || host.contains(':')) return host
         val now = System.currentTimeMillis()
-        dnsCache[host]?.let { if (now - it.second < 300_000) return it.first }
+        val key = if (v6) "6:$host" else host
+        dnsCache[key]?.let { if (now - it.second < 300_000) return it.first }
         val all = java.net.InetAddress.getAllByName(host)
-        val ip = (all.firstOrNull { it is java.net.Inet4Address } ?: all.first()).hostAddress ?: error("resolve failed: $host")
-        dnsCache[host] = ip to now
+        val want = all.firstOrNull { (it is java.net.Inet6Address) == v6 } ?: all.first()
+        val ip = want.hostAddress ?: error("resolve failed: $host")
+        dnsCache[key] = ip to now
         return ip
+    }
+
+    /** The address the core should dial, following the "server address" setting. */
+    fun serverAddress(host: String, st: Settings): String = when (st.resolveMode) {
+        "AsIs" -> host
+        else -> resolveCached(host, st.resolveMode == "UseIPv6")
     }
 
     private fun connectMs(ip: String, port: Int, timeout: Int): Int = try {
@@ -549,21 +659,24 @@ object Repo {
     fun geoAvailable(): Boolean = File(ctx!!.filesDir, "geoip.dat").exists() && File(ctx!!.filesDir, "geosite.dat").exists()
 
     /** Real delay: starts a throw-away core instance for the node and times a request through it. */
-    suspend fun realDelay(n: Node): Int = withContext(Dispatchers.IO) {
-        val c = ctx ?: return@withContext -1
-        val st0 = settings
-        val engine = Engines.pick(n, st0.engine) ?: return@withContext -1
+    suspend fun realDelay(n: Node, base: Settings = settings, url: String = base.delayUrl): Int =
+        withCore(n, base, -1) { port, _ -> timeThroughProxy(port, url) }
+
+    /** Starts a private copy of the core for [n], runs [block] against its local proxy and stops it again. */
+    private suspend fun <T> withCore(n: Node, st0: Settings, failed: T, block: suspend (Int, Settings) -> T): T = withContext(Dispatchers.IO) {
+        val c = ctx ?: return@withContext failed
+        val engine = Engines.pick(n, st0.engine) ?: return@withContext failed
         val port = freePort()
         val st = st0.copy(engine = engine, proxyUser = "", proxyPass = "", allowLan = false, httpProxyInVpn = false)
         val xray = engine == "xray"
         val bin = nativeFile(if (xray) "libxray.so" else "libsingbox.so")
-        if (!bin.exists()) return@withContext -1
-        val ip = if (st.resolveOutbound) runCatching { resolveCached(n.host) }.getOrDefault(n.host) else n.host
+        if (!bin.exists()) return@withContext failed
         val cfg = File(c.cacheDir, "t_${n.id}_$port.json")
         var p: Process? = null
         var killer: kotlinx.coroutines.Job? = null
         fun kill(x: Process?) { runCatching { if (android.os.Build.VERSION.SDK_INT >= 26) x?.destroyForcibly() else x?.destroy() } }
         try {
+            val ip = runCatching { serverAddress(n.host, st) }.getOrDefault(n.host)
             cfg.writeText(if (xray) XrayConfig.build(withPin(n, ip), ip, st, rules.toList(), port, geoAvailable()) else SingBoxConfig.build(n, ip, st, rules.toList(), port))
             val cmd = if (xray) listOf(bin.path, "run", "-c", cfg.path) else listOf(bin.path, "run", "-c", cfg.path, "-D", c.cacheDir.path)
             val pb = ProcessBuilder(cmd).directory(c.filesDir).redirectErrorStream(true)
@@ -579,17 +692,41 @@ object Repo {
             while (!up && isActive && System.nanoTime() < upBy) {
                 try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 150) }; up = true } catch (e: Exception) { Thread.sleep(25) }
             }
-            if (!isActive) return@withContext -1
-            if (!up) { log("test ${n.name} [$engine]: core did not start\n" + tail.joinToString("\n")); return@withContext -1 }
-            val r = timeThroughProxy(port, st.delayUrl)
-            if (r < 0 && isActive) log("test ${n.name} [$engine]: no answer through the server\n" + tail.joinToString("\n"))
+            if (!isActive) return@withContext failed
+            if (!up) { log("test ${n.name} [$engine]: core did not start\n" + tail.joinToString("\n")); return@withContext failed }
+            val r = block(port, st)
+            if (r == failed && isActive) log("test ${n.name} [$engine]: no answer through the server\n" + tail.joinToString("\n"))
             r
-        } catch (e: Throwable) { log("test ${n.name} [$engine]: $e"); -1 } finally {
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e
+        } catch (e: Throwable) { log("test ${n.name} [$engine]: $e"); failed } finally {
             killer?.cancel()
             kill(p)
             cfg.delete()
             releasePort(port)
         }
+    }
+
+    /** Download speed through one server in Mbit/s (-1 when it fails). Reads at most 4 MB or 8 seconds. */
+    suspend fun speedTest(n: Node): Double = withCore(n, settings, -1.0) { port, _ ->
+        runCatching {
+            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
+            val c = URL("https://speed.cloudflare.com/__down?bytes=4000000").openConnection(proxy) as HttpURLConnection
+            c.connectTimeout = 5000; c.readTimeout = 5000
+            try {
+                var total = 0L
+                var t0 = 0L
+                c.inputStream.use { i ->
+                    val buf = ByteArray(32 * 1024)
+                    val stop = System.nanoTime() + 8_000_000_000L
+                    while (System.nanoTime() < stop) {
+                        val r = i.read(buf); if (r < 0) break
+                        if (t0 == 0L) t0 = System.nanoTime() else total += r
+                    }
+                }
+                val sec = (System.nanoTime() - t0) / 1e9
+                if (total <= 0 || sec <= 0) -1.0 else total * 8 / sec / 1e6
+            } finally { c.disconnect() }
+        }.getOrDefault(-1.0)
     }
 
     private val delayFallbacks = listOf("http://cp.cloudflare.com/generate_204", "https://www.gstatic.com/generate_204")
@@ -716,7 +853,6 @@ object Repo {
 
     class UpdateInfo(val version: String, val url: String, val apk: String)
     var updateInfo by mutableStateOf<UpdateInfo?>(null)
-    var updateReady by mutableStateOf(false)          // the APK is already fully downloaded: the dialog offers "Install" and nothing is downloaded again
     private var updateChecked = false
 
     /** The APK to download: the one built for this phone's CPU (first match in the phone's own preference order), else the universal one. */
@@ -749,145 +885,37 @@ object Repo {
                 val j = JSONObject(httpGet("https://api.github.com/repos/$UPDATE_REPO/releases/latest", 10000))
                 val tag = j.optString("tag_name").removePrefix("v")
                 updateChecked = true
-                if (tag.isNotEmpty() && isNewer(tag, appVersion())) offer(UpdateInfo(tag, j.optString("html_url"), pickApk(j.optJSONArray("assets"))))
+                if (tag.isNotEmpty() && isNewer(tag, appVersion())) updateInfo = UpdateInfo(tag, j.optString("html_url"), pickApk(j.optJSONArray("assets")))
             } catch (e: Exception) { /* offline, or the repo is private: try again later */ }
             Unit
         }
     }
 
-    var updateProgress by mutableIntStateOf(-1)      // -1 = idle, 0..100 = downloading
-    var updateError by mutableStateOf("")
-    private var updateJob: kotlinx.coroutines.Job? = null
-    private val updScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
-
-    private fun updDir(): File = File(ctx!!.cacheDir, "updates").also { it.mkdirs() }
-    /** One file per version + CPU build, so a different build never reuses it. */
-    private fun apkTarget(u: UpdateInfo): File = File(updDir(), "AmiricNG-${u.version}-" + u.apk.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").take(60))
-
-    /** A finished download of this exact update that Android can still open as a package (a cut-off file cannot), or null. */
-    private fun cachedApk(u: UpdateInfo): File? {
-        if (u.apk.isEmpty()) return null
-        val f = apkTarget(u)
-        if (!f.exists() || f.length() < 100_000) return null
-        val ok = runCatching { ctx!!.packageManager.getPackageArchiveInfo(f.absolutePath, 0) != null }.getOrDefault(false)
-        if (!ok) { f.delete(); return null }
-        return f
-    }
-
-    private fun offer(u: UpdateInfo) {
-        updateReady = runCatching { cachedApk(u) != null }.getOrDefault(false)
-        updateInfo = u
-    }
-
-    /** Download the new APK inside the app (with progress, resumable), then hand it to Android's installer. A finished file is never downloaded twice. */
+    /** Downloading is left to the browser: an app that installs APKs itself is what Play Protect warns about most. */
     fun startUpdate() {
         val u = updateInfo ?: return
-        val c = ctx ?: return
-        if (updateJob?.isActive == true) return
-        if (u.apk.isEmpty()) {   // no APK in the release: open its page instead
-            runCatching { c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u.url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            return
-        }
-        updateError = ""
-        updateJob = updScope.launch {
-            try {
-                val file: File = cachedApk(u) ?: run {
-                    withContext(Dispatchers.Main) { updateProgress = 0 }
-                    downloadApk(u)
-                }
-                withContext(Dispatchers.Main) {
-                    updateProgress = -1
-                    updateReady = true
-                    updateError = installApk(file) ?: ""
-                    if (updateError.isEmpty()) updateInfo = null     // the file stays cached: asking again later opens the installer straight away
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) { updateProgress = -1; updateError = L("دانلود نشد (دفعه‌ی بعد از همین‌جا ادامه می‌ده): ", "Download failed (it will resume next time): ") + (e.message ?: "") }
-            }
-        }
+        updateInfo = null
+        runCatching {
+            ctx!!.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u.apk.ifEmpty { u.url }))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { toast(it.message ?: "error") }
     }
 
-    /** Cancel keeps the partly downloaded file so the next try continues where it stopped. */
-    fun cancelUpdate() { updateJob?.cancel(); updateProgress = -1; updateError = ""; updateInfo = null }
-
-    private suspend fun downloadApk(u: UpdateInfo): File = withContext(Dispatchers.IO) {
-        val out = apkTarget(u)
-        val part = File(out.parentFile, out.name + ".part")
-        out.parentFile?.listFiles()?.forEach { if (it != out && it != part) it.delete() }       // other versions / builds
-        val viaProxy = state == VState.ON && settings.proxyUser.isEmpty()   // the app's own traffic bypasses the VPN, so use the local proxy when connected
-        val proxy = if (viaProxy) Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", activePort)) else Proxy.NO_PROXY
-        var have = if (part.exists()) part.length() else 0L
-        var c = URL(u.apk).openConnection(proxy) as HttpURLConnection
-        c.connectTimeout = 15000; c.readTimeout = 20000
-        c.setRequestProperty("User-Agent", "AmiricNG")
-        if (have > 0) c.setRequestProperty("Range", "bytes=$have-")
-        var code = c.responseCode
-        if (code == 416) {        // the partial file does not fit this release any more: start again
-            c.disconnect(); part.delete(); have = 0
-            c = URL(u.apk).openConnection(proxy) as HttpURLConnection
-            c.connectTimeout = 15000; c.readTimeout = 20000
-            c.setRequestProperty("User-Agent", "AmiricNG")
-            code = c.responseCode
-        }
-        if (code !in 200..299) error("HTTP $code")
-        val resumed = code == 206
-        if (!resumed) { part.delete(); have = 0 }
-        val total = if (c.contentLengthLong > 0) c.contentLengthLong + have else -1L
-        c.inputStream.use { input ->
-            java.io.FileOutputStream(part, resumed).use { o ->
-                val buf = ByteArray(64 * 1024)
-                var done = have
-                var last = -1
-                while (true) {
-                    if (!isActive) throw kotlinx.coroutines.CancellationException("cancelled")
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    o.write(buf, 0, n); done += n
-                    if (total > 0) {
-                        val p = (done * 100 / total).toInt()
-                        if (p != last) { last = p; withContext(Dispatchers.Main) { updateProgress = p } }
-                    }
-                }
-            }
-        }
-        if (total > 0 && part.length() != total) error(L("دانلود ناقص موند", "the download was cut off"))
-        out.delete()
-        if (!part.renameTo(out)) { part.copyTo(out, overwrite = true); part.delete() }
-        out
-    }
-
-    /** Returns an error text, or null when Android's installer was opened. */
-    private fun installApk(f: File): String? {
-        val c = ctx ?: return "no context"
-        return try {
-            if (Build.VERSION.SDK_INT >= 26 && !c.packageManager.canRequestPackageInstalls()) {
-                c.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.packageName)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                L("اجازه‌ی «نصب برنامه‌های ناشناس» رو برای AmiricNG روشن کن، برگرد و دوباره «دانلود» رو بزن.", "Allow \"Install unknown apps\" for AmiricNG, come back and tap Download again.")
-            } else {
-                val uri = androidx.core.content.FileProvider.getUriForFile(c, c.packageName + ".fileprovider", f)
-                c.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
-                null
-            }
-        } catch (e: Exception) { L("نصب‌کننده باز نشد: ", "Could not open the installer: ") + (e.message ?: "") }
-    }
+    fun cancelUpdate() { updateInfo = null }
 
     /** Menu > Check for update: a newer release opens the Download / Cancel dialog; otherwise says why not. */
     suspend fun checkUpdate(): String = withContext(Dispatchers.IO) {
         try {
             val j = JSONObject(httpGet("https://api.github.com/repos/$UPDATE_REPO/releases/latest", 10000))
             val tag = j.optString("tag_name").removePrefix("v")
-            if (tag.isEmpty()) L("ریلیزی پیدا نشد.", "No release found.")
-            else if (!isNewer(tag, appVersion())) L("نسخه‌ی شما به‌روزه ($tag).", "You are up to date ($tag).")
+            if (tag.isEmpty()) L("ریلیزی پیدا نشد.", "No release found.", "Релиз не найден.", "未找到发布版本。")
+            else if (!isNewer(tag, appVersion())) L("نسخه‌ی شما به‌روزه ($tag).", "You are up to date ($tag).", "У вас последняя версия ($tag).", "已是最新版本（$tag）。")
             else {
-                updateError = ""; updateProgress = -1
-                offer(UpdateInfo(tag, j.optString("html_url"), pickApk(j.optJSONArray("assets"))))
-                L("نسخه‌ی جدید $tag پیدا شد.", "New version $tag found.")
+                updateInfo = (UpdateInfo(tag, j.optString("html_url"), pickApk(j.optJSONArray("assets"))))
+                L("نسخه‌ی جدید $tag پیدا شد.", "New version $tag found.", "Найдена новая версия $tag.", "发现新版本 $tag。")
             }
         } catch (e: Exception) {
-            L("بررسی ممکن نشد (${e.message}). ریپازیتوری باید public باشه و Release داشته باشه.", "Could not check (${e.message}). The repo must be public and have a Release.")
+            L("بررسی ممکن نشد (${e.message}). ریپازیتوری باید public باشه و Release داشته باشه.", "Could not check (${e.message}). The repo must be public and have a Release.", "Не удалось проверить (${e.message}).", "检查失败（${e.message}）。")
         }
     }
 
@@ -913,3 +941,4 @@ object Repo {
         n
     }
 }
+

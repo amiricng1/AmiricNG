@@ -18,7 +18,21 @@ fun tunPrefix(st: Settings) = st.vpnAddress.trim().removeSuffix(".x").removeSuff
 // - keepalive every 3 minutes (Xray's 45 s keeps the phone's radio awake)
 // - BBR, which keeps upload fast on lines that lose packets. Where the phone's kernel does not offer it to apps,
 //   Xray notes that at info level and the connection carries on with the system default.
-private val radioSockopt = mapOf("tcpKeepAliveIdle" to 180, "tcpKeepAliveInterval" to 45, "tcpcongestion" to "bbr")
+private fun radioSockopt(st: Settings): Map<String, Any?> = obj(
+    "tcpKeepAliveIdle" to st.kaFirst.coerceIn(5, 600), "tcpKeepAliveInterval" to st.kaEvery.coerceIn(5, 600),
+    "tcpcongestion" to "bbr", "tcpFastOpen" to if (st.tfo) true else null,
+)
+const val ADBLOCK_DNS = "https://dns.adguard-dns.com/dns-query"
+private const val DEFAULT_DNS = "https://1.1.1.1/dns-query"
+/** Fragment pieces of the TLS hello for the Direct mode: packets, length, interval. */
+private fun directFragment(st: Settings): Map<String, Any?> {
+    val (p, len, gap) = when (st.directLevel) {
+        "light" -> Triple("tlshello", "100-200", "5-10")
+        "strong" -> Triple("1-3", "3-9", "1-3")
+        else -> Triple("tlshello", "30-60", "10-15")
+    }
+    return obj("packets" to if (st.directSplitAll) "1-3" else p, "length" to len, "interval" to gap)
+}
 private fun isIp(h: String) = h.contains(':') || Regex("^[\\d.]+$").matches(h)
 private fun items(t: String) = t.split(Regex("[\\s,;]+")).filter { it.isNotBlank() }
 
@@ -81,8 +95,10 @@ object SingBoxConfig {
     }
 
     /** 3 minutes keeps quiet connections (notifications) through mobile NAT without waking the radio all the time. */
-    private fun keepAlive(n: Node, o: Map<String, Any?>): Map<String, Any?> =
-        if (n.proto in Engines.udpProtos) o else o + mapOf("tcp_keep_alive" to "3m", "tcp_keep_alive_interval" to "45s")
+    private fun keepAlive(n: Node, st: Settings, o: Map<String, Any?>): Map<String, Any?> =
+        if (n.proto in Engines.udpProtos) o
+        else o + obj("tcp_keep_alive" to "${st.kaFirst.coerceIn(5, 600)}s", "tcp_keep_alive_interval" to "${st.kaEvery.coerceIn(5, 600)}s",
+            "tcp_fast_open" to if (st.tfo) true else null)
 
     private fun outbound(n: Node, ip: String, st: Settings): Map<String, Any?> = when (n.proto) {
         "vless" -> obj("type" to "vless", "tag" to "proxy", "server" to ip, "server_port" to n.port, "uuid" to n.secret,
@@ -161,7 +177,7 @@ object SingBoxConfig {
         val fake = st.fakeDns && st.localDns
 
         // sing-box asks one remote resolver only, and servers behind Cloudflare workers cannot reach 1.1.1.1
-        val remote = if (st.remoteDns == "https://1.1.1.1/dns-query") "https://8.8.8.8/dns-query" else st.remoteDns
+        val remote = if (st.remoteDns != DEFAULT_DNS) st.remoteDns else if (st.adBlock) ADBLOCK_DNS else "https://8.8.8.8/dns-query"
         val servers = mutableListOf<Any>(
             dnsServer("remote", parseDns(remote), "proxy"),
             dnsServer("direct", parseDns(st.directDns), null),
@@ -181,6 +197,8 @@ object SingBoxConfig {
             }
         }
         if (st.routePreset == "bypass_ir") dnsRules += obj("domain_suffix" to listOf("ir"), "server" to "direct")
+        val ownDns = items(st.directDomains).map { it.removePrefix("domain:").removePrefix("*.").removePrefix(".") }
+        if (ownDns.isNotEmpty()) dnsRules += obj("domain_suffix" to ownDns, "server" to "direct")
         if (fake) dnsRules += obj("query_type" to listOf("A", "AAAA"), "server" to "fakeip")
 
         val strategy = if (!st.ipv6) "ipv4_only" else if (st.preferIpv6) "prefer_ipv6" else "prefer_ipv4"
@@ -199,6 +217,8 @@ object SingBoxConfig {
             route += obj("network" to "udp", "port_range" to listOf("19302:19309"), "action" to "reject")
         }
         if (st.bypassLan) route += obj("ip_is_private" to true, "outbound" to "direct")
+        val own = items(st.directDomains).map { it.removePrefix("domain:").removePrefix("*.").removePrefix(".") }
+        if (own.isNotEmpty()) route += obj("domain_suffix" to own, "outbound" to "direct")
         for (r in active) {
             val m = match(r, false) ?: continue
             route += if (r.outbound == "block") m + ("action" to "reject") else m + ("outbound" to r.outbound)
@@ -218,7 +238,7 @@ object SingBoxConfig {
                 "listen_port" to port, "users" to users,
             )),
             "outbounds" to if (n.proto == "wireguard") listOf(obj("type" to "direct", "tag" to "direct"))
-                else listOf(keepAlive(n, outbound(n, ip, st)), obj("type" to "direct", "tag" to "direct")),
+                else listOf(keepAlive(n, st, outbound(n, ip, st)), obj("type" to "direct", "tag" to "direct")),
             "endpoints" to if (n.proto == "wireguard") listOf(wgEndpoint(n, ip)) else null,
             "route" to obj("rules" to route, "final" to if (blacklist) "direct" else "proxy", "default_domain_resolver" to "bootstrap"),
         )
@@ -260,7 +280,7 @@ object XrayConfig {
             "kcpSettings" to if (net == "kcp") obj("mtu" to 1350, "tti" to 50, "uplinkCapacity" to 12, "downlinkCapacity" to 100,
                 "congestion" to false, "readBufferSize" to 2, "writeBufferSize" to 2, "seed" to s(n.xv("seed")),
                 "header" to obj("type" to n.xv("hdr").ifEmpty { "none" })) else null,
-            "sockopt" to (obj("tcpNoDelay" to true, "dialerProxy" to if (frag) "fragment" else null) + radioSockopt),
+            "sockopt" to (obj("tcpNoDelay" to true, "dialerProxy" to if (frag) "fragment" else null) + radioSockopt(st)),
         )
     }
 
@@ -303,6 +323,7 @@ object XrayConfig {
 
         val directDomains = mutableListOf<String>()
         for (r in active) if (r.outbound == "direct") directDomains += domains(r.domain, geo)
+        directDomains += domains(st.directDomains, geo)
         if (ir) { directDomains += "regexp:\\.ir$"; if (geo) directDomains += "geosite:category-ir" }
 
         val dnsServers = mutableListOf<Any>()
@@ -310,9 +331,10 @@ object XrayConfig {
         if (directDomains.isNotEmpty()) dnsServers += obj("address" to st.directDns, "domains" to directDomains, "tag" to "dns-direct",
             // only for the direct domains: without this every foreign name was asked here first, outside the VPN
             "skipFallback" to true)
-        dnsServers += obj("address" to st.remoteDns, "tag" to "dns-remote")
+        val remoteDns = if (st.adBlock && st.remoteDns == DEFAULT_DNS) ADBLOCK_DNS else st.remoteDns
+        dnsServers += obj("address" to remoteDns, "tag" to "dns-remote")
         // second resolver for servers that cannot reach 1.1.1.1 (e.g. Cloudflare workers); a custom DNS is never overridden
-        if (st.remoteDns == "https://1.1.1.1/dns-query") dnsServers += obj("address" to "https://8.8.8.8/dns-query", "tag" to "dns-remote")
+        if (remoteDns == DEFAULT_DNS) dnsServers += obj("address" to "https://8.8.8.8/dns-query", "tag" to "dns-remote")
 
         val xr = mutableListOf<Any>()
         if (st.localDns) xr += obj("type" to "field", "inboundTag" to listOf("socks-in"), "network" to "udp", "port" to "53", "outboundTag" to "dns-out")
@@ -324,6 +346,9 @@ object XrayConfig {
         xr += obj("type" to "field", "inboundTag" to listOf("dns-remote"), "outboundTag" to "proxy")
         if (st.blockWebrtc) xr += obj("type" to "field", "network" to "udp", "port" to "3478,5349,19302-19309", "outboundTag" to "block")
         if (st.bypassLan) xr += obj("type" to "field", "ip" to Rules.PRIVATE, "outboundTag" to "direct")
+        if (st.adBlock && geo) xr += obj("type" to "field", "domain" to listOf("geosite:category-ads-all"), "outboundTag" to "block")
+        val own = domains(st.directDomains, geo)
+        if (own.isNotEmpty()) xr += obj("type" to "field", "domain" to own, "outboundTag" to "direct")
         for (r in active) {
             val d = domains(r.domain, geo); val i = ips(r.ip, geo)
             val m = obj("domain" to d.ifEmpty { null }, "ip" to i.ifEmpty { null }, "port" to s(r.port),
@@ -353,9 +378,15 @@ object XrayConfig {
         if (st.httpProxyInVpn && !auth) inbounds += obj("tag" to "http-in", "listen" to "127.0.0.1", "port" to port + 1,
             "protocol" to "http", "settings" to obj("allowTransparent" to false))
 
+        val direct = n.proto == "direct"
         val outbounds = mutableListOf<Any>(
-            outbound(n, ip, st),
-            obj("tag" to "direct", "protocol" to "freedom", "streamSettings" to obj("sockopt" to (obj("domainStrategy" to "UseIP") + radioSockopt))),
+            if (direct) obj("tag" to "proxy", "protocol" to "freedom",
+                "settings" to obj("fragment" to directFragment(st),
+                    // junk datagrams before real UDP ones, so that filters lose track of the flow
+                    "noises" to if (st.directNoise) listOf(obj("type" to "rand", "packet" to "10-20", "delay" to "5-10")) else null),
+                "streamSettings" to obj("sockopt" to (obj("tcpNoDelay" to true, "domainStrategy" to if (st.ipv6) "UseIP" else "UseIPv4") + radioSockopt(st))))
+            else outbound(n, ip, st),
+            obj("tag" to "direct", "protocol" to "freedom", "streamSettings" to obj("sockopt" to (obj("domainStrategy" to "UseIP") + radioSockopt(st)))),
             obj("tag" to "block", "protocol" to "blackhole"),
             obj("tag" to "dns-out", "protocol" to "dns"),
         )
@@ -363,7 +394,7 @@ object XrayConfig {
             "tag" to "fragment", "protocol" to "freedom",
             "settings" to obj("fragment" to obj("packets" to st.fragPackets, "length" to st.fragLength,
                 "interval" to st.fragInterval, "maxSplit" to s(st.fragMaxSplit))),
-            "streamSettings" to obj("sockopt" to (obj("tcpNoDelay" to true) + radioSockopt)),
+            "streamSettings" to obj("sockopt" to (obj("tcpNoDelay" to true) + radioSockopt(st))),
         )
 
         val query = if (!st.ipv6) "UseIPv4" else if (st.preferIpv6) "UseIPv6" else "UseIP"
@@ -372,12 +403,12 @@ object XrayConfig {
             "log" to obj("loglevel" to st.logLevel, "access" to "none"),
             "dns" to obj("servers" to dnsServers, "queryStrategy" to query, "enableParallelQuery" to true,
                 // an expired answer is used at once and refreshed in the background (up to 1 hour old)
-                "serveStale" to true, "serveExpiredTTL" to 3600, "hosts" to hosts.ifEmpty { null }),
+                "serveStale" to st.smartDnsCache, "serveExpiredTTL" to 3600, "disableCache" to !st.smartDnsCache, "hosts" to hosts.ifEmpty { null }),
             "fakedns" to if (fake) listOf(obj("ipPool" to "198.18.0.0/15", "poolSize" to 65535)) else null,
             // connIdle 30 min: at 5 min, quiet connections that carry notifications were cut
             // bufferSize (KB per connection): Xray's own default on phones is 4 KB (arm64) or 0 (arm32), which throttles uploads
             "policy" to obj("levels" to obj("0" to obj("handshake" to 8, "connIdle" to 1800, "uplinkOnly" to 2, "downlinkOnly" to 5,
-                "bufferSize" to if (android.os.Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()) 512 else 128))),
+                "bufferSize" to if (!st.bigBuffer) 64 else if (android.os.Build.SUPPORTED_64_BIT_ABIS.isNotEmpty()) 512 else 128))),
             "inbounds" to inbounds,
             "outbounds" to outbounds,
             "routing" to obj("domainStrategy" to st.domainStrategy, "rules" to xr),
@@ -402,7 +433,7 @@ object Engines {
     private fun xrayOnly(n: Node) = n.xv("enc").isNotEmpty() || n.xv("pcs").isNotEmpty() || n.xv("vcn").isNotEmpty()
 
     fun supports(engine: String, n: Node): Boolean =
-        if (engine == "xray") n.proto in xrayProto && n.net in xrayNet else n.proto in sbProto && n.net in sbNet && !xrayOnly(n)
+        if (n.proto == "direct") engine == "xray" else if (engine == "xray") n.proto in xrayProto && n.net in xrayNet else n.proto in sbProto && n.net in sbNet && !xrayOnly(n)
 
     /** The preferred core if it can run the node, otherwise the other one (null if neither can). */
     fun pick(n: Node, preferred: String): String? =
