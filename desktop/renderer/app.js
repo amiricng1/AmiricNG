@@ -138,7 +138,7 @@ function renderHeader() {
   if (s === 'on' && db.engine && db.engine !== db.settings.engine) c.append(el('span', { class: 'dim', style: 'color:var(--amber);align-self:center' }, '→ ' + (db.engine === 'xray' ? 'Xray' : 'sing-box')));
   renderStats();
   $('#ir').checked = db.settings.route === 'bypass_ir'; $('#irlabel').textContent = L('عبور ایران', 'IRAN BYPASS');
-  const sh = $('#share'); sh.className = 'share-btn' + (db.settings.allowLan ? ' on' : ''); $('#sharelbl').textContent = L('اشتراک VPN', 'Share VPN');
+  const sh = $('#share'); sh.className = 'share-btn' + (db.settings.allowLan || db.settings.shareHotspot ? ' on' : ''); $('#sharelbl').textContent = L('اشتراک VPN', 'Share VPN');
   $('#shareic').innerHTML = svg('share');
   $('#t-all').classList.toggle('on', view === 'all' && !search); $('#t-fav').classList.toggle('on', view === 'fav'); $('#t-search').classList.toggle('on', search);
   $('#t-fav').innerHTML = svg(view === 'fav' ? 'fav' : 'favb');
@@ -387,37 +387,96 @@ function runDelay(list) { list.forEach((n) => { delete pings[n.id]; delete delay
 async function addSub() { const v = await ask(L('افزودن سابسکریپشن', 'Add subscription'), [{ label: L('نام', 'Name') }, { label: 'URL' }]); if (v) task(async () => { const n = await A('add-sub', v[0], v[1]); await refreshDb(); render(); return L(`${n} سرور اضافه شد`, `${n} servers added`); }); }
 
 // ---------- share VPN over the local network ----------
+// the whole tunnel for other devices (Windows hotspot or LAN cable), and a proxy on the local network ----------
+let refreshShare = null;
+window.api.on('hotspot', () => { if (refreshShare) refreshShare(); });
 async function shareDialog() {
-  const info = await A('share-info');
+  let info = await A('share-info'), nics = null;
   $('#dt').textContent = L('اشتراک VPN', 'Share VPN');
   const f = $('#df'); f.innerHTML = '';
+  const row = (text, input) => el('div', { class: 'field sw-row', style: 'padding:9px 14px;margin:6px 0' }, el('div', {}, text), el('label', { class: 'sw' }, input, el('i')));
+  const hs = el('input', { type: 'checkbox' }); hs.checked = !!db.settings.shareHotspot;
   const sw = el('input', { type: 'checkbox' }); sw.checked = !!db.settings.allowLan;
-  f.append(el('div', { class: 'field sw-row', style: 'padding:6px 0' }, el('div', {}, L('اشتراک با دستگاه‌های همین شبکه (وای‌فای / هات‌اسپات)', 'Share with devices on this network (Wi-Fi / hotspot)')), el('label', { class: 'sw' }, sw, el('i'))));
-  const box = el('div', { class: 'shbox', style: 'padding:4px 0 0' }); f.append(box);
-  const fill = () => {
-    box.innerHTML = '';
-    if (!sw.checked) { box.append(el('small', {}, L('روشنش کن تا آدرس پروکسی برای گوشی و بقیه‌ی کامپیوترها ساخته بشه.', 'Turn it on to get a proxy address for your phone and other computers.'))); return; }
-    if (!info.ips.length) { box.append(el('small', {}, L('به هیچ شبکه‌ای وصل نیستی.', 'No network connection found.'))); return; }
-    info.ips.forEach((ip) => (info.engine === 'xray' ? [['SOCKS5', `${ip}:${info.port}`], ['HTTP', `${ip}:${info.httpPort}`]] : [['SOCKS5 / HTTP', `${ip}:${info.port}`]])
-      .forEach(([k, a]) => box.append(el('div', { class: 'shr', onclick: () => A('copy', a).then(() => toast(L('کپی شد', 'Copied'))) }, el('span', {}, k), el('b', {}, a)))));
-    box.append(el('small', {}, L('توی دستگاه دیگه پروکسی دستی رو با یکی از این آدرس‌ها تنظیم کن (روی آدرس بزن تا کپی بشه). اتصال VPN باید روشن باشه و اگه ویندوز پرسید، Allow بزن. هر کسی توی این شبکه می‌تونه از پروکسی استفاده کنه.', 'On the other device set a manual proxy to one of these addresses (click to copy). The VPN must be connected; click Allow if Windows asks. Anyone on this network can use the proxy.')));
-    box.append(el('button', { class: 'btn ghost', onclick: () => task(async () => { await A('ensure-adapter'); await refreshDb(); renderHeader(); fill(); }) }, L('ساخت آداپتر و باز کردن Network Connections', 'Create the adapter and open Network Connections')));
-    box.append(el('small', {}, L('برای هات‌اسپات ویندوز: اول Mobile hotspot رو توی تنظیمات ویندوز روشن کن، بعد این دکمه رو بزن.', 'For the Windows hotspot: turn Mobile hotspot on in Windows settings, then press this button.')));
-    box.append(el('button', { class: 'btn', onclick: () => task(async () => {
-      const on = !db.settings.shareHotspot; const r = await A('hotspot', on); await refreshDb(); renderHeader(); fill();
-      if (r === 'NOHOTSPOT') throw new Error(L('هات‌اسپات ویندوز روشن نیست.', 'Windows Mobile hotspot is off.'));
-      if (r === 'NOTUN' || r === 'ERR') throw new Error(L('اشتراک انجام نشد؛ گزارش‌ها رو ببین.', 'Sharing failed; check the logs.'));
-      return r === 'OK' ? L('هات‌اسپات از VPN رد می‌شه', 'The hotspot now uses the VPN') : L('اشتراک هات‌اسپات خاموش شد', 'Hotspot sharing is off');
-    }) }, db.settings.shareHotspot ? L('خاموش‌کردن اشتراک هات‌اسپات', 'Stop hotspot sharing') : L('اشتراک روی هات‌اسپات', 'Share through hotspot')));
-    if (db.state === 'off') box.append(el('small', { style: 'color:var(--amber)' }, L('اتصال الان خاموشه؛ اول وصل شو.', 'The VPN is off right now - connect first.')));
+  const hsBox = el('div', { class: 'shbox', style: 'padding:4px 0 10px' });
+  const box = el('div', { class: 'shbox', style: 'padding:4px 0 0' });
+  let cable = !!db.settings.shareLan;      // which way is picked: false = Wi-Fi hotspot, true = LAN cable
+  f.append(row(L('اشتراک VPN با دستگاه‌های دیگه (کل اینترنت)', 'Share the VPN with other devices (all traffic)'), hs), hsBox,
+    row(L('پروکسی برای دستگاه‌های همین شبکه', 'Proxy for devices on this network'), sw), box);
+
+  const line = (text, color) => hsBox.append(el('small', { dir: 'auto', style: 'display:block;padding:2px 6px' + (color ? ';color:var(--' + color + ')' : '') }, text));
+  const button = (text, fn) => hsBox.append(el('button', { class: 'btn ghost', type: 'button', onclick: fn }, text));
+  const note = (text) => line(text);
+  const share = async (on, lan) => {
+    try { await A('hotspot', on, lan); } catch (e) { toast(e.message, true); }
+    await refreshDb(); renderHeader(); await refreshShare();
   };
-  sw.addEventListener('change', async () => {
-    await A('save-settings', { allowLan: sw.checked }); db.settings.allowLan = sw.checked; renderHeader(); fill();
-    if (db.state !== 'off') { try { await A('connect'); } catch (e) { toast(e.message, true); } }
-  });
+  const fillTargets = () => {
+    const tab = (text, isCable) => el('button', { class: 'btn' + (cable === isCable ? '' : ' ghost'), type: 'button', style: 'flex:1', onclick: async () => {
+      cable = isCable;
+      if (!cable) { if (db.settings.shareLan) await share(hs.checked, ''); else fill(); return; }
+      fill(); nics = await A('lan-adapters'); fill();
+    } }, text);
+    hsBox.append(el('div', { style: 'display:flex;gap:8px;padding:0 14px 6px' }, tab(L('هات‌اسپات وای‌فای', 'Wi-Fi hotspot'), false), tab(L('کابل LAN به مودم دوم', 'LAN cable to a second modem'), true)));
+  };
+  const fillNics = () => {
+    if (!nics) { note(L('در حال پیدا کردن کارت‌های شبکه…', 'Looking for network adapters…')); return; }
+    if (!nics.length) line(L('کارت شبکه‌ی کابلی پیدا نشد. یه مبدل USB به LAN لازمه.', 'No wired network adapter found. A USB to LAN adapter is needed.'), 'amber');
+    nics.forEach((n) => {
+      const picked = db.settings.shareLan === n.name;
+      const why = n.internet ? L('اینترنت خود کامپیوتر از این میاد', 'this is the computer\'s own internet') : n.up ? L('کابل وصله', 'cable connected') : L('کابل وصل نیست', 'no cable');
+      hsBox.append(el('div', { class: 'shr', style: (picked ? 'border-color:var(--green);' : '') + (n.internet && !picked ? 'opacity:.5' : ''), onclick: () => {
+        if (n.internet && !picked) { toast(L('این کارت اینترنت خود کامپیوتره؛ کارت دیگه‌ای انتخاب کن.', 'This adapter is the computer\'s own internet; pick another one.'), true); return; }
+        share(hs.checked, n.name);
+      } }, el('span', {}, why), el('b', {}, (picked ? '✓ ' : '') + n.name)));
+    });
+    button(L('بررسی دوباره', 'Refresh'), async () => { nics = await A('lan-adapters'); fill(); });
+  };
+  const errorText = (code) => code === 'lan-has-internet' ? L('کابل به پورت LAN مودم دوم خورده یا اینترنت کامپیوتر از همین میاد. به پورت WAN (Internet) بزنش.', 'The cable is in a LAN port of the other modem, or this adapter is the computer\'s own internet. Use the WAN (Internet) port.')
+    : code === 'lan-missing' ? L('این کارت شبکه پیدا نشد.', 'That network adapter was not found.') : L('تنظیم نشد: ', 'Could not set it up: ') + code;
+  const fillHotspot = () => {
+    hsBox.innerHTML = '';
+    const h = info.hotspot, lan = db.settings.shareLan || '';
+    fillTargets();
+    if (cable) {
+      note(L('کابل: از کارت LAN کامپیوتر به پورت WAN (Internet) مودم دوم. اینترنت خود کامپیوتر باید از وای‌فای یا یه کارت دیگه باشه.', 'Cable: from the computer\'s LAN port to the WAN (Internet) port of the second modem. The computer itself must get its internet from Wi-Fi or another adapter.'));
+      note(L('توی مودم دوم، WAN رو روی «دریافت خودکار IP (DHCP)» بذار.', 'On the second modem set WAN to automatic IP (DHCP).'));
+      fillNics();
+    }
+    if (!hs.checked) { note(L('کلید بالا رو روشن کن تا همه‌ی اینترنت اون دستگاه‌ها از VPN رد بشه.', 'Turn the switch on to send all their traffic through the VPN.')); return; }
+    if (cable && !lan) { line(L('یکی از کارت‌های بالا رو انتخاب کن.', 'Pick one of the adapters above.'), 'amber'); return; }
+    if (db.state === 'off') line(L('اتصال خاموشه؛ اول وصل شو.', 'The VPN is off - connect first.'), 'amber');
+    else if (h.state === 'on') line(cable ? L('مودم دوم حالا اینترنت رو از VPN می‌گیره.', 'The second modem now gets its internet through the VPN.')
+      : L('هات‌اسپات از VPN رد می‌شه. گوشی رو به هات‌اسپات همین کامپیوتر وصل کن.', 'The hotspot goes through the VPN. Connect your phone to this computer\'s hotspot.'), 'green');
+    else if (h.state === 'applying') line(L('در حال تنظیم…', 'Setting up…'), 'amber');
+    else if (h.state === 'error') { line(errorText(h.error), 'amber'); button(L('دوباره امتحان کن', 'Try again'), () => A('hotspot-retry')); }
+    else line(cable ? L('کابل رو وصل و مودم دوم رو روشن کن؛ بقیه‌اش خودکاره.', 'Plug the cable in and power the second modem; the rest is automatic.')
+      : L('«Mobile hotspot» ویندوز رو روشن کن؛ بقیه‌اش خودکاره.', 'Switch on "Mobile hotspot" in Windows; the rest is automatic.'), 'amber');
+    if (cable) note(L('با قطع VPN، مودم دوم اینترنت نداره تا بدون VPN چیزی رد نشه.', 'While the VPN is off the second modem has no internet, so nothing goes around the VPN.'));
+    else {
+      button(L('تنظیمات هات‌اسپات ویندوز', 'Windows hotspot settings'), () => A('open-hotspot'));
+      note(L('اگه بعد از قطع VPN گوشی اینترنت نداشت، هات‌اسپات رو یک بار خاموش و روشن کن.', 'If the phone has no internet after disconnecting, switch the hotspot off and on once.'));
+    }
+  };
+  const fillProxy = () => {
+    box.innerHTML = '';
+    if (!sw.checked) { box.append(el('small', { dir: 'auto', style: 'display:block;padding:2px 6px' }, L('فقط برای برنامه‌هایی که تنظیم پروکسی دارن (مرورگر، تلگرام). اینستاگرام و خیلی برنامه‌ها ازش رد نمی‌شن.', 'Only for apps with a proxy setting (browser, Telegram). Instagram and many others ignore it.'))); return; }
+    if (!info.ips.length) { box.append(el('small', {}, L('به هیچ شبکه‌ای وصل نیستی.', 'No network connection found.'))); return; }
+    info.ips.forEach((ip) => (info.active === 'tun' || info.engine !== 'xray' ? [['SOCKS5 / HTTP', `${ip}:${info.port}`]] : [['SOCKS5', `${ip}:${info.port}`], ['HTTP', `${ip}:${info.httpPort}`]])
+      .forEach(([k, a]) => box.append(el('div', { class: 'shr', onclick: () => A('copy', a).then(() => toast(L('کپی شد', 'Copied'))) }, el('span', {}, k), el('b', {}, a)))));
+    box.append(el('small', { dir: 'auto', style: 'display:block;padding:2px 6px' }, L('توی دستگاه دیگه پروکسی دستی رو با یکی از این آدرس‌ها تنظیم کن. فقط برنامه‌هایی که پروکسی رو رعایت می‌کنن از VPN رد می‌شن؛ برای همه‌ی برنامه‌ها از کلید اشتراک بالا استفاده کن. هر کسی توی این شبکه می‌تونه از پروکسی استفاده کنه.', 'Set a manual proxy on the other device. Only apps that honour it use the VPN; for every app use the sharing switch above. Anyone on this network can use the proxy.')));
+  };
+  const fill = () => { fillHotspot(); fillProxy(); };
+  refreshShare = async () => { info = await A('share-info'); fill(); };
+  const change = async (key, input) => {
+    await A('save-settings', { [key]: input.checked }); db.settings[key] = input.checked; renderHeader(); await refreshShare();
+    if (db.state !== 'off') { try { await A('connect'); } catch (e) { toast(e.message, true); } await refreshShare(); }
+  };
+  hs.addEventListener('change', () => share(hs.checked, cable ? db.settings.shareLan || '' : ''));
+  sw.addEventListener('change', () => change('allowLan', sw));
   fill();
+  if (cable) A('lan-adapters').then((list) => { nics = list; fill(); });
   $('#d-no').textContent = ''; $('#d-no').hidden = true; $('#d-ok').textContent = L('بستن', 'Close'); $('#dlg').hidden = false;
-  $('#d-ok').onclick = () => { $('#dlg').hidden = true; $('#d-no').hidden = false; };
+  $('#d-ok').onclick = () => { refreshShare = null; $('#dlg').hidden = true; $('#d-no').hidden = false; };
 }
 $('#share').addEventListener('click', shareDialog);
 

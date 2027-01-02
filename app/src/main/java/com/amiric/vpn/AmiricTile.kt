@@ -23,7 +23,7 @@ class AmiricTile : TileService() {
         } else if (Repo.selected() != null && VpnService.prepare(this) == null) {
             runCatching { ContextCompat.startForegroundService(this, service.setAction(AmiricVpnService.ACTION_START)); show(true) }
         } else {
-            val open = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(EXTRA_CONNECT, true)
+            val open = Intent(this, OpenActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra(EXTRA_CONNECT, true)
             if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 4, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             else startActivityAndCollapse(open)
         }

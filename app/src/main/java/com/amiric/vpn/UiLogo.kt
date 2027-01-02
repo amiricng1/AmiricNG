@@ -19,7 +19,7 @@ fun AppLogo(modifier: Modifier = Modifier) {
     Image(image, null, modifier)
 }
 
-private fun tinted(src: Bitmap, accent: Int): Bitmap {
+fun tinted(src: Bitmap, accent: Int): Bitmap {
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(accent, hsv)
     val shift = hsv[0] - 218f            // 218 = hue of the blue in the artwork

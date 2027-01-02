@@ -76,6 +76,7 @@ data class Settings(
     var autoReconnect: Boolean = true,
     // 1.3.0
     var accent: String = "blue",
+    var themedIcon: Boolean = true,
     var tfo: Boolean = true, var bigBuffer: Boolean = true, var warmOnScreen: Boolean = true,
     var smartDnsCache: Boolean = true, var resolveMode: String = "UseIPv4",   // UseIPv4 | UseIPv6 | AsIs
     var kaFirst: Int = 180, var kaEvery: Int = 45,

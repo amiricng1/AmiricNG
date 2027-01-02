@@ -10,12 +10,14 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { parseLink, parseSubscription } = require('./lib/parser');
 const { buildSingBox, buildBridge, buildXray, supports, pick, UDP_PROTOS } = require('./lib/config');
+const { createHotspot, listScript, parseList } = require('./lib/hotspot');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
 const userDir = app.getPath('userData');
 const dataFile = path.join(userDir, 'data.json');
 const flagFile = path.join(userDir, 'sysproxy.flag');
+const hotspotFlag = path.join(userDir, 'hotspot.flag');
 const bundledCore = () => path.join(app.isPackaged ? process.resourcesPath : __dirname, 'core');
 const userCore = () => path.join(userDir, 'core');
 
@@ -25,7 +27,7 @@ const defaults = {
     engine: 'xray', mode: 'proxy', route: 'global', port: 10808, bypassLan: true, sniffing: true, autoReconnect: true,
     remoteDns: 'https://1.1.1.1/dns-query', directDns: '8.8.8.8', dnsHosts: '', logLevel: 'warning', language: 'auto',
     delayUrl: 'https://www.gstatic.com/generate_204', infoUrl: 'https://api.ip.sb/geoip',
-    customDirect: '', customProxy: '', customBlock: '', fragment: false, mux: false, resolveOutbound: true, autoPing: false, blockWebrtc: true, allowLan: false, blockQuic: true,
+    customDirect: '', customProxy: '', customBlock: '', fragment: false, mux: false, resolveOutbound: true, autoPing: false, blockWebrtc: true, allowLan: false, blockQuic: true, shareHotspot: false, shareLan: '',
   },
 };
 let db = loadDb();
@@ -78,6 +80,12 @@ const ps = (script) => new Promise((r) => {
   const enc = Buffer.from(script, 'utf16le').toString('base64');
   execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { windowsHide: true }, () => r());
 });
+// same, but tells whether the script worked and what it printed
+const psOut = (script) => new Promise((r) => {
+  const enc = Buffer.from(script, 'utf16le').toString('base64');
+  execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { windowsHide: true, timeout: 45000 }, (e, out) => r({ ok: !e, out: String(out || '') }));
+});
+const hotspot = createHotspot({ run: psOut, interfaces: () => os.networkInterfaces(), flagFile: hotspotFlag, lan: () => db.settings.shareLan || '', onStatus: (s) => send('hotspot', s), log: (l) => log(l) });
 
 function setSysProxy(on, port) {
   const k = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
@@ -362,24 +370,7 @@ function ensureFirewall(bin) {          // the app runs as administrator, so thi
   });
 }
 
-// Windows hotspot: Internet Connection Sharing from the TUN adapter to the hotspot adapter.
-function ics(on) {
-  if (process.platform !== 'win32') return Promise.resolve('');
-  const ps = String.raw`$ErrorActionPreference='Stop'
-$m=New-Object -ComObject HNetCfg.HNetShare
-$all=@($m.EnumEveryConnection | % { [pscustomobject]@{c=$_; p=$m.NetConnectionProps.Invoke($_); s=$m.INetSharingConfigurationForINetConnection.Invoke($_)} })
-$all | ? { $_.s.SharingEnabled } | % { $_.s.DisableSharing() }
-if ('${on ? 1 : 0}' -eq '1') {
-  $pub=$all | ? { $_.p.Name -eq 'AmiricNG' } | select -First 1
-  $prv=$all | ? { $_.p.DeviceName -like '*Wi-Fi Direct Virtual*' -and $_.p.Status -eq 2 } | select -First 1
-  if (!$pub) { 'NOTUN'; exit }
-  if (!$prv) { 'NOHOTSPOT'; exit }
-  $pub.s.EnableSharing(0); $prv.s.EnableSharing(1); 'OK'
-}`;
-  return new Promise((res) => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, timeout: 30000 },
-    (e, out) => { if (e) log('hotspot sharing failed: ' + e.message); res(e ? 'ERR' : String(out).trim()); }));
-}
-let icsOn = false, bridge = null;
+let bridge = null;
 async function waitAdapter() {
   for (let i = 0; i < 40; i++) { if (os.networkInterfaces().AmiricNG) return; await new Promise((r) => setTimeout(r, 250)); }
   throw new Error('The AmiricNG network adapter was not created. Check the logs.');
@@ -412,10 +403,11 @@ function stopTraffic() { if (trafficReq) { trafficReq.destroy(); trafficReq = nu
 
 async function disconnect(silent, keepProxy) {
   wantOn = false; clearTimeout(rt); stopTraffic();
-  if (icsOn) { icsOn = false; await ics(false); }
   if (bridge) { const b = bridge; bridge = null; await new Promise((r) => { b.once('exit', r); try { b.kill(); } catch (e) { r(); } setTimeout(r, 2500); }); }
   if (proc) { const p = proc; proc = null; await new Promise((r) => { p.once('exit', r); try { p.kill(); } catch (e) { r(); } setTimeout(r, 2500); }); }
   if (!keepProxy && fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
+  // between two servers (keepProxy) sharing is left alone, so that hotspot clients never go around the VPN
+  if (keepProxy) hotspot.pause(); else await hotspot.stop();
   active = { engine: '', port: 0, httpPort: 0, mode: '' };
   setStunBlock(false);
   if (!silent) setState('off');
@@ -432,7 +424,7 @@ function scheduleReconnect() {
 
 function onExit(p, code) {
   if (proc !== p) return;
-  proc = null; stopTraffic();
+  proc = null; stopTraffic(); hotspot.pause();
   if (bridge) { const b = bridge; bridge = null; b.kill(); }
   log('core exited (code ' + code + ')');
   const was = state === 'on';
@@ -441,7 +433,7 @@ function onExit(p, code) {
     if (was && Date.now() - upSince > 60000) retries = 0;
     if (was && wantOn && db.settings.autoReconnect && retries < 5) {
       scheduleReconnect();
-    } else if (was) { wantOn = false; setState('off', { error: 'connection lost' }); }
+    } else if (was) { wantOn = false; hotspot.stop(); setState('off', { error: 'connection lost' }); }
   });
 }
 
@@ -455,7 +447,7 @@ async function connect(manual = true) {
     const st = { ...db.settings, lanIp: lanIps()[0] || '' };
     let engine = pick(srv, st.engine);
     if (!engine) throw new Error(`Unsupported protocol/transport: ${srv.proto}/${srv.net}`);
-    let tun = st.mode === 'tun';
+    let tun = st.mode === 'tun' || !!st.shareHotspot;      // sharing only works through the whole-system tunnel
     let viaXray = false;
     if (tun && engine !== 'singbox') {
       if (supports('singbox', srv)) engine = 'singbox';
@@ -465,7 +457,7 @@ async function connect(manual = true) {
     if (engine !== st.engine) log(`core switched automatically to ${engine}`);
     const bin = coreExe(engine);
     if (!bin) throw new Error('Core not found. Open Settings > Update cores.');
-    if (st.allowLan) ensureFirewall(bin);
+    if (st.allowLan || st.shareHotspot) ensureFirewall(bin);
     if (tun && engine === 'singbox') await ensureWintun(path.dirname(bin));
     const ip = st.resolveOutbound !== false ? await resolveCached(srv.host) : srv.host;
     const node = engine === 'xray' ? await withPin(srv, ip) : srv;
@@ -482,6 +474,7 @@ async function connect(manual = true) {
     await waitPort(port, p, 20000);
     if (viaXray) {
       const sb = coreExe('singbox'); await ensureWintun(path.dirname(sb));
+      if (st.shareHotspot) ensureFirewall(sb);
       const bp = path.join(userDir, 'tun.json'); fs.writeFileSync(bp, buildBridge(ip, st, port, path.basename(bin)));
       const b = spawn(sb, ['run', '-c', bp, '-D', userDir], { windowsHide: true, cwd: path.dirname(sb) });
       bridge = b; b.stdout.on('data', onData); b.stderr.on('data', onData);
@@ -494,7 +487,7 @@ async function connect(manual = true) {
     if (!tun) { fs.writeFileSync(flagFile, '1'); await setSysProxy(true, active.httpPort); }
     else if (fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
     upSince = Date.now(); setState('on'); watchTraffic();
-    if (tun && st.shareHotspot) ics(true).then((r) => { icsOn = r === 'OK'; log('hotspot sharing: ' + r); });
+    if (tun && st.shareHotspot) hotspot.start();
   } catch (e) {
     await disconnect(true); setState('off'); throw e;
   }
@@ -616,7 +609,10 @@ h('db', () => ({ servers: db.servers.map(({ id, name, proto, host, port, net, se
 h('save-settings', (st) => {
   if (st.mode === undefined && st.engine === 'singbox') st = { ...st, mode: 'tun' };     // sing-box => TUN automatically
   if (st.mode === undefined && st.engine === 'xray') st = { ...st, mode: 'proxy' };      // Xray has no TUN here
-  db.settings = { ...db.settings, ...st }; saveDb(); return db.settings;
+  const hadHotspot = db.settings.shareHotspot;
+  db.settings = { ...db.settings, ...st }; saveDb();
+  if (hadHotspot && !db.settings.shareHotspot) hotspot.stop();
+  return db.settings;
 });
 h('select', (id) => { db.selected = id; saveDb(); });
 h('fav', (id) => { const n = db.servers.find((s) => s.id === id); if (n) n.fav = !n.fav; saveDb(); });
@@ -701,16 +697,21 @@ h('best', async (ids) => {
 h('stop-tests', () => { pingGen++; delayGen++; if (cancelBest) cancelBest(); probes.forEach(killProc); return true; });
 h('share-info', () => {
   const xray = (active.engine || db.settings.engine || 'xray') === 'xray';      // the running core decides which ports exist
-  return { ips: lanIps(), port: db.settings.port, httpPort: db.settings.port + 1, engine: xray ? 'xray' : 'singbox', mode: db.settings.mode, tunUp: Object.prototype.hasOwnProperty.call(os.networkInterfaces(), 'AmiricNG'), active: active.mode };
+  return { ips: lanIps(), port: db.settings.port, httpPort: db.settings.port + 1, engine: xray ? 'xray' : 'singbox', mode: db.settings.mode, tunUp: Object.prototype.hasOwnProperty.call(os.networkInterfaces(), 'AmiricNG'), active: active.mode,
+    hotspot: { ...hotspot.status(), adapter: hotspot.adapter() } };
 });
-h('hotspot', async (on) => {
-  db.settings.shareHotspot = on; if (on) { db.settings.mode = 'tun'; db.settings.engine = 'singbox'; } saveDb();
-  if (!on) { icsOn = false; await ics(false); return 'OFF'; }
-  if (state !== 'on' || active.mode !== 'tun') { userStopped = false; await connect(true); }
-  if (active.mode !== 'tun') return 'NOTUN';
-  await new Promise((r) => setTimeout(r, 2000));
-  const r = await ics(true); icsOn = r === 'OK'; return r;
+h('lan-adapters', async () => parseList((await psOut(listScript())).out));
+h('hotspot', async (on, lan) => {
+  // another target (hotspot <-> cable): give the old one back before the setting changes
+  if (lan !== undefined && lan !== (db.settings.shareLan || '')) { await hotspot.stop(); db.settings.shareLan = lan; }
+  db.settings.shareHotspot = on; if (on) db.settings.mode = 'tun'; saveDb();
+  if (!on) { await hotspot.stop(); return 'OFF'; }
+  // reconnect even when connected: the tunnel has its own settings for the hotspot
+  if (state !== 'off') { userStopped = false; await connect(true); }
+  return hotspot.status().state;
 });
+h('hotspot-retry', () => { hotspot.retry(); return true; });
+h('open-hotspot', () => { shell.openExternal('ms-settings:network-mobilehotspot'); return true; });
 h('ensure-adapter', async () => {
   db.settings.mode = 'tun'; saveDb();
   if (state !== 'on' || active.mode !== 'tun') { userStopped = false; await connect(true); }
@@ -861,6 +862,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(permission === 'media'));
   session.defaultSession.setPermissionCheckHandler((wc, permission) => permission === 'media');
   if (fs.existsSync(flagFile)) { await setSysProxy(false); fs.rmSync(flagFile, { force: true }); }
+  hotspot.stop();      // a crash may have left the hotspot pointed at the tunnel
   createTray();
   createWindow();
 });

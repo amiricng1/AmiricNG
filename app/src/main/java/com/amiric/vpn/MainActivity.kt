@@ -31,7 +31,7 @@ fun batteryUnrestricted(c: Context): Boolean =
 
 const val EXTRA_CONNECT = "connect"
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
     private val vpnPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) startVpn() else Repo.toast(L("دسترسی VPN رد شد", "VPN permission denied", "Доступ VPN отклонён", "VPN 权限被拒绝"))
     }
@@ -59,6 +59,25 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         Repo.uiVisible = false
         super.onStop()
+        // the launcher icon changes only when the user has left the app: doing it on screen can close the app under their finger
+        if (waitingForResult || isChangingConfigurations) return
+        if (Repo.state == VState.ON) runCatching {
+            startService(Intent(this, AmiricVpnService::class.java).setAction(AmiricVpnService.ACTION_REFRESH))
+        }
+        if (AppIcon.apply(this)) finishAndRemoveTask()
+    }
+
+    /** Another screen (file picker, browser, system settings) was opened from here and the user will come back. */
+    private var waitingForResult = false
+
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        waitingForResult = true
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        waitingForResult = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -3,7 +3,11 @@ package com.amiric.vpn
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -30,6 +34,7 @@ class AmiricVpnService : VpnService() {
     companion object {
         const val ACTION_START = "com.amiric.vpn.START"
         const val ACTION_STOP = "com.amiric.vpn.STOP"
+        const val ACTION_REFRESH = "com.amiric.vpn.REFRESH"
         private const val CHANNEL = "amiric_vpn"
         private const val NOTIF_ID = 1          // while connecting / connected
         private const val OFF_ID = 2            // the swipeable "disconnected" one
@@ -56,8 +61,8 @@ class AmiricVpnService : VpnService() {
     private var screenReceiver: android.content.BroadcastReceiver? = null
     private var lastWarm = 0L
     @Volatile private var speedLine = ""
-    private val logoOff by lazy { BitmapFactory.decodeResource(resources, R.drawable.notif_off) }
-    private val logoOn by lazy { BitmapFactory.decodeResource(resources, R.drawable.notif_on) }
+    private val pictures = HashMap<String, Bitmap>()
+    @Volatile private var lastText = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -65,6 +70,11 @@ class AmiricVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // only redraws the notification (the theme colour may have changed); must not count as a new request
+        if (intent?.action == ACTION_REFRESH) {
+            if (foreground) updateNotification(lastText) else stopSelf(startId)
+            return if (Repo.settings.autoReconnect) START_STICKY else START_NOT_STICKY
+        }
         requests++
         if (intent?.action == ACTION_STOP) {
             val request = requests
@@ -494,16 +504,45 @@ class AmiricVpnService : VpnService() {
 
     private fun modeLabel(st: Settings, port: Int) = if (st.mode == "vpn") "VPN" else "127.0.0.1:$port"
 
+    /** The logo in the theme colour, with a green tick in the corner while connected. */
+    @Synchronized
+    private fun picture(on: Boolean): Bitmap {
+        val accent = Repo.settings.accent
+        return pictures.getOrPut("$accent $on") {
+            val s = 256
+            val art = BitmapFactory.decodeResource(resources, R.drawable.logo_square)
+            val logo = Bitmap.createScaledBitmap(tinted(art, accentInt(accent)), s, s, true)
+            if (!on) return@getOrPut logo
+            val out = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            canvas.drawBitmap(logo, 0f, 0f, null)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.color = 0xFFFFFFFF.toInt()
+            canvas.drawCircle(s * 0.79f, s * 0.79f, s * 0.21f, paint)
+            paint.color = 0xFF22C55E.toInt()
+            canvas.drawCircle(s * 0.79f, s * 0.79f, s * 0.185f, paint)
+            paint.color = 0xFFFFFFFF.toInt()
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = s * 0.05f
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeJoin = Paint.Join.ROUND
+            canvas.drawPath(Path().apply {
+                moveTo(s * 0.70f, s * 0.795f); lineTo(s * 0.765f, s * 0.86f); lineTo(s * 0.885f, s * 0.725f)
+            }, paint)
+            out
+        }
+    }
+
     /** The user's logo as status bar icon and picture; a tick in the corner while connected. */
     private fun builder(on: Boolean, status: String, text: String): NotificationCompat.Builder {
         if (Build.VERSION.SDK_INT >= 26) {
             notifications().createNotificationChannel(NotificationChannel(CHANNEL, "AmiricNG", NotificationManager.IMPORTANCE_LOW))
         }
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, OpenActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(if (on) R.drawable.ic_stat_on else R.drawable.ic_stat)
-            .setLargeIcon(if (on) logoOn else logoOff)
-            .setColor(0xFF1456D9.toInt())
+            .setLargeIcon(picture(on))
+            .setColor(accentInt(Repo.settings.accent))
             .setContentTitle("AmiricNG · $status")
             .setContentText(text)
             .setContentIntent(open)
@@ -512,6 +551,7 @@ class AmiricVpnService : VpnService() {
     }
 
     private fun notification(text: String): android.app.Notification {
+        lastText = text
         val on = connected
         val stop = PendingIntent.getService(
             this, 1, Intent(this, AmiricVpnService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE

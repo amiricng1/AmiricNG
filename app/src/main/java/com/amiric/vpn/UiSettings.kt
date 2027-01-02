@@ -153,6 +153,13 @@ private fun LookTab() {
                 }
             }
         }
+        Sep()
+        SwitchOpt(Icons.Default.Home, L("آیکن گوشی هم‌رنگ تم", "Home screen icon in the theme colour", "Значок в цвет темы", "桌面图标跟随主题色"),
+            L("وقتی از برنامه بیرون برید، آیکن روی صفحه‌ی گوشی هم‌رنگ تم می‌شه. بعضی گوشی‌ها میانبر قبلی رو برمی‌دارن و باید دوباره از لیست برنامه‌ها بیاریدش.",
+                "When you leave the app, its icon takes the theme colour. Some phones remove the old home screen shortcut and you have to add it again.",
+                "Когда вы выходите из приложения, значок принимает цвет темы. Некоторые телефоны удаляют старый ярлык, и его нужно добавить снова.",
+                "离开应用后，图标会变为主题色。部分手机会移除原来的桌面快捷方式，需要重新添加。"),
+            s.themedIcon) { v -> updUi { it.copy(themedIcon = v) } }
     }
     Group(L("رفتار", "Behaviour", "Поведение", "行为")) {
         SwitchOpt(Icons.Default.Notifications, L("سرعت در نوتیفیکیشن", "Speed in the notification", "Скорость в уведомлении", "通知中显示网速"),
